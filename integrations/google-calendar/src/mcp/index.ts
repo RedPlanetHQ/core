@@ -126,7 +126,8 @@ const DeleteEventSchema = z.object({
 });
 
 const ListCalendarsSchema = z.object({
-  maxResults: z.number().optional().default(100).describe('Maximum number of calendars'),
+  maxResults: z.number().optional().default(100).describe('Maximum number of calendars per page'),
+  pageToken: z.string().min(1).optional().describe('Token returned by the previous page'),
   showHidden: z.boolean().optional().default(false).describe('Show hidden calendars'),
 });
 
@@ -206,7 +207,8 @@ export async function getTools() {
     },
     {
       name: 'list_calendars',
-      description: 'Lists all calendars accessible to the user',
+      description:
+        'Lists a page of calendars accessible to the user. Pass the next page token with the same filters to continue.',
       inputSchema: zodToJsonSchema(ListCalendarsSchema),
       annotations: {
         readOnlyHint: true,
@@ -418,11 +420,15 @@ export async function callTool(
           updatedEvent.recurrence = validatedArgs.recurrence;
         }
 
-        const response = await calendar.events.update({
-          calendarId: validatedArgs.calendarId,
-          eventId: validatedArgs.eventId,
-          requestBody: updatedEvent,
-        });
+        const etag = existingEvent.data.etag;
+        const response = await calendar.events.update(
+          {
+            calendarId: validatedArgs.calendarId,
+            eventId: validatedArgs.eventId,
+            requestBody: updatedEvent,
+          },
+          etag ? { headers: { 'If-Match': etag } } : undefined
+        );
 
         return {
           content: [
@@ -457,15 +463,18 @@ export async function callTool(
         const response = await calendar.calendarList.list({
           maxResults: validatedArgs.maxResults,
           showHidden: validatedArgs.showHidden,
+          pageToken: validatedArgs.pageToken,
         });
 
         const calendars = response.data.items || [];
+        const nextPageToken = response.data.nextPageToken;
+        const nextPage = nextPageToken ? `\n\nNext page token: ${nextPageToken}` : '';
         if (calendars.length === 0) {
           return {
             content: [
               {
                 type: 'text',
-                text: 'No calendars found.',
+                text: nextPageToken ? `No calendars on this page.${nextPage}` : 'No calendars found.',
               },
             ],
           };
@@ -482,7 +491,7 @@ export async function callTool(
           content: [
             {
               type: 'text',
-              text: `Found ${calendars.length} calendars:\n\n${calendarList}`,
+              text: `Found ${calendars.length} calendars:\n\n${calendarList}${nextPage}`,
             },
           ],
         };
@@ -516,11 +525,21 @@ export async function callTool(
           },
         });
 
+        const unavailable = (errors: calendar_v3.Schema$Error[]) =>
+          `  Availability unavailable (${errors.map(error => error.reason ?? 'unknown').join(', ')})\n`;
+
         let result = `Free/Busy information:\n\n`;
+        for (const [groupId, group] of Object.entries(response.data.groups ?? {})) {
+          if (group.errors?.length) {
+            result += `Group: ${groupId}\n${unavailable(group.errors)}\n`;
+          }
+        }
         for (const [calendarId, calendar] of Object.entries(response.data.calendars || {})) {
           const cal = calendar as calendar_v3.Schema$FreeBusyCalendar;
           result += `Calendar: ${calendarId}\n`;
-          if (cal.busy && cal.busy.length > 0) {
+          if (cal.errors?.length) {
+            result += unavailable(cal.errors);
+          } else if (cal.busy && cal.busy.length > 0) {
             result += `Busy times:\n`;
             cal.busy.forEach(period => {
               result += `  - ${period.start} to ${period.end}\n`;
