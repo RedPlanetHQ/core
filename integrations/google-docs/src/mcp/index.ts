@@ -72,6 +72,15 @@ async function shareFilePublicly(
   });
 }
 
+function findDocumentTab(tabs: docs_v1.Schema$Tab[], tabId: string): docs_v1.Schema$Tab | undefined {
+  for (const tab of tabs) {
+    if (tab.tabProperties?.tabId === tabId) return tab;
+    const child = findDocumentTab(tab.childTabs ?? [], tabId);
+    if (child) return child;
+  }
+  return undefined;
+}
+
 function readStructuralText(content: docs_v1.Schema$StructuralElement[] = []): string {
   let text = '';
 
@@ -141,6 +150,7 @@ const CloneDocumentSchema = z.object({
 
 const ReadDocumentSchema = z.object({
   documentId: z.string().describe('ID of the document to read'),
+  tabId: z.string().trim().min(1).optional().describe('Tab ID. Omit to read the first tab.'),
   suggestionsViewMode: z
     .enum([
       'DEFAULT_FOR_CURRENT_ACCESS',
@@ -154,6 +164,7 @@ const ReadDocumentSchema = z.object({
 
 const InsertTextSchema = z.object({
   documentId: z.string().describe('ID of the document'),
+  tabId: z.string().trim().min(1).optional().describe('Tab ID. Omit to use the first tab.'),
   text: z.string().describe('Text to insert'),
   index: z
     .number()
@@ -164,6 +175,7 @@ const InsertTextSchema = z.object({
 
 const AppendTextSchema = z.object({
   documentId: z.string().describe('ID of the document'),
+  tabId: z.string().trim().min(1).optional().describe('Tab ID. Omit to use the first tab.'),
   text: z.string().describe('Text to append to the end of the document'),
 });
 
@@ -231,19 +243,19 @@ export async function getTools() {
     },
     {
       name: 'read_document',
-      description: 'Reads the full content of a Google Doc',
+      description: 'Reads the text of the selected Google Docs tab, or the first tab by default',
       inputSchema: zodToJsonSchema(ReadDocumentSchema),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
     },
     {
       name: 'insert_text',
-      description: 'Inserts text at a specific location in a document',
+      description: 'Inserts text at a specific location in a document tab',
       inputSchema: zodToJsonSchema(InsertTextSchema),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     },
     {
       name: 'append_text',
-      description: 'Appends text to the end of a document',
+      description: 'Appends text to the end of a document tab',
       inputSchema: zodToJsonSchema(AppendTextSchema),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     },
@@ -402,9 +414,16 @@ export async function callTool(
         const response = await docs.documents.get({
           documentId: validatedArgs.documentId,
           suggestionsViewMode: validatedArgs.suggestionsViewMode,
+          ...(validatedArgs.tabId && { includeTabsContent: true }),
         });
 
-        const textContent = readStructuralText(response.data.body?.content ?? []);
+        let body = response.data.body;
+        if (validatedArgs.tabId) {
+          const tab = findDocumentTab(response.data.tabs ?? [], validatedArgs.tabId);
+          if (!tab) throw new Error(`Document tab "${validatedArgs.tabId}" was not found`);
+          body = tab.documentTab?.body;
+        }
+        const textContent = readStructuralText(body?.content ?? []);
 
         return {
           content: [
@@ -426,6 +445,7 @@ export async function callTool(
                 insertText: {
                   location: {
                     index: validatedArgs.index,
+                    ...(validatedArgs.tabId && { tabId: validatedArgs.tabId }),
                   },
                   text: validatedArgs.text,
                 },
@@ -453,7 +473,7 @@ export async function callTool(
             requests: [
               {
                 insertText: {
-                  endOfSegmentLocation: {},
+                  endOfSegmentLocation: validatedArgs.tabId ? { tabId: validatedArgs.tabId } : {},
                   text: validatedArgs.text,
                 },
               },
@@ -473,7 +493,7 @@ export async function callTool(
 
       case 'replace_text': {
         const validatedArgs = ReplaceTextSchema.parse(args);
-        await docs.documents.batchUpdate({
+        const response = await docs.documents.batchUpdate({
           documentId: validatedArgs.documentId,
           requestBody: {
             requests: [
@@ -493,11 +513,19 @@ export async function callTool(
           },
         });
 
+        const count = response.data?.replies?.[0]?.replaceAllText?.occurrencesChanged;
+        let result = 'Google Docs did not return a replacement count.';
+        if (count === 0) {
+          result = 'No matching text found. Nothing was replaced.';
+        } else if (count != null) {
+          result = `Replaced ${count} ${count === 1 ? 'occurrence' : 'occurrences'}.`;
+        }
+
         return {
           content: [
             {
               type: 'text',
-              text: `Successfully replaced all occurrences of "${validatedArgs.searchText}" with "${validatedArgs.replaceText}"`,
+              text: result,
             },
           ],
         };
