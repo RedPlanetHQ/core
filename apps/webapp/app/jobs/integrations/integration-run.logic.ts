@@ -309,10 +309,18 @@ async function handleMessageResponse(
     }
 
     // Handle "activity" messages
-    if (grouped["activity"] && callbacks.createActivities) {
+    const drainFathomDispatch =
+      integrationDefinition.slug === "fathom" &&
+      integrationAccountId &&
+      grouped["state"];
+
+    if (
+      (grouped["activity"] || drainFathomDispatch) &&
+      callbacks.createActivities
+    ) {
       const activities = await callbacks.createActivities({
         integrationAccountId: integrationAccountId as string,
-        messages: grouped["activity"],
+        messages: grouped["activity"] ?? [],
         userId,
       });
 

@@ -144,6 +144,12 @@ export const createActivities = async ({
     return [];
   }
 
+  const isFathom = integrationAccount.integrationDefinition.slug === "fathom";
+  const autoActivityRead = Boolean(
+    (integrationAccount.settings as { autoActivityRead?: boolean } | null)
+      ?.autoActivityRead,
+  );
+
   const results = await Promise.all(
     messages.map(async (message) => {
       const data = {
@@ -154,23 +160,32 @@ export const createActivities = async ({
       };
 
       const sourceActivityId = message.data.sourceActivityId;
-      let activityId: string;
       if (
-        integrationAccount.integrationDefinition.slug === "fathom" &&
+        isFathom &&
         typeof sourceActivityId === "string" &&
         sourceActivityId.length > 0
       ) {
-        activityId = fathomActivityId(integrationAccountId, sourceActivityId);
+        const activityId = fathomActivityId(
+          integrationAccountId,
+          sourceActivityId,
+        );
         const { count } = await prisma.activity.createMany({
-          data: [{ ...data, id: activityId }],
+          data: [
+            {
+              ...data,
+              id: activityId,
+              webhookDispatchPending: true,
+              caseDispatchPending: autoActivityRead,
+            },
+          ],
           skipDuplicates: true,
         });
-        if (count === 0) return null;
-      } else {
-        const activity = await prisma.activity.create({ data });
-        activityId = activity.id;
+        return count === 0
+          ? null
+          : { activityId, text: data.text as string, batchCase: false };
       }
 
+      const { id: activityId } = await prisma.activity.create({ data });
       if (integrationAccount?.workspaceId) {
         try {
           await triggerWebhookDelivery(
@@ -191,28 +206,89 @@ export const createActivities = async ({
       return {
         activityId,
         text: message.data.text as string,
+        batchCase: true,
       };
     }),
   );
 
+  if (isFathom) {
+    const pending = await prisma.activity.findMany({
+      where: {
+        integrationAccountId,
+        deleted: null,
+        OR: [{ webhookDispatchPending: true }, { caseDispatchPending: true }],
+      },
+      select: {
+        id: true,
+        text: true,
+        webhookDispatchPending: true,
+        caseDispatchPending: true,
+      },
+    });
+
+    const user =
+      autoActivityRead &&
+      pending.some((activity) => activity.caseDispatchPending)
+        ? await prisma.user.findUnique({
+            where: { id: integrationAccount.integratedById },
+            select: { email: true },
+          })
+        : null;
+
+    for (const activity of pending) {
+      if (activity.webhookDispatchPending) {
+        await triggerWebhookDelivery(
+          activity.id,
+          integrationAccount.workspaceId,
+          {
+            idempotencyKey: `activity-${activity.id}`,
+          },
+        );
+        await prisma.activity.update({
+          where: { id: activity.id },
+          data: { webhookDispatchPending: false },
+        });
+      }
+
+      if (activity.caseDispatchPending) {
+        if (user?.email) {
+          await enqueueCase(
+            {
+              type: "activity",
+              integrationAccountId,
+              accountId: integrationAccount.accountId ?? integrationAccountId,
+              workspaceId: integrationAccount.workspaceId,
+              userId: integrationAccount.integratedById,
+              userEmail: user.email,
+              integrationSlug: integrationAccount.integrationDefinition.slug,
+              activitiesText: activity.text,
+              timezone: "UTC",
+            },
+            { activityId: activity.id },
+          );
+        }
+
+        await prisma.activity.update({
+          where: { id: activity.id },
+          data: { caseDispatchPending: false },
+        });
+      }
+    }
+  }
+
   const created = results.filter((result) => result !== null);
-  if (created.length === 0) return [];
+  const batch = created.filter((result) => result.batchCase);
 
-  // Enqueue CASE pipeline if integration account has autoActivityRead enabled
+  // Unidentified activities keep the integration's batch CASE processing.
   try {
-    const accountSettings = integrationAccount.settings as Record<
-      string,
-      unknown
-    > | null;
-
-    if (accountSettings?.autoActivityRead) {
+    if (autoActivityRead && batch.length > 0) {
       const user = await prisma.user.findUnique({
         where: { id: integrationAccount.integratedById },
         select: { email: true },
       });
 
       if (user?.email) {
-        const activitiesText = created.map((r) => r.text).join("\n\n");
+        const activitiesText = batch.map((r) => r.text).join("\n\n");
         await enqueueCase({
           type: "activity",
           integrationAccountId,
@@ -233,5 +309,5 @@ export const createActivities = async ({
     });
   }
 
-  return created;
+  return created.map(({ activityId, text }) => ({ activityId, text }));
 };
