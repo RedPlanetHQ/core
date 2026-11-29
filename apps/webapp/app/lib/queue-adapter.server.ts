@@ -435,13 +435,15 @@ const MEMORY_INGEST_THROTTLE_MS = 10 * 60_000; // 10 minutes
 
 export async function enqueueCase(
   payload: CasePayload,
+  options?: { activityId: string },
 ): Promise<{ id?: string }> {
   let dedupKey: string;
   let throttleMs = 0;
 
   if (payload.type === "activity") {
-    // No throttle — Date.now() suffix makes every enqueue unique.
-    dedupKey = `activity-${payload.integrationAccountId}-${Date.now()}`;
+    dedupKey = options?.activityId
+      ? `recorded-activity-${options.activityId}`
+      : `activity-${payload.integrationAccountId}-${Date.now()}`;
   } else {
     // Bucketed dedup keyed on documentId: every event for the same compact
     // Document inside the same 10-minute window collapses to one job.
