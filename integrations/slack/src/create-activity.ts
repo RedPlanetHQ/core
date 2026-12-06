@@ -25,6 +25,7 @@ interface SlackTextElement {
   text?: string | SlackTextElement;
   url?: string;
   user_id?: string;
+  channel_id?: string;
   name?: string;
   alt_text?: string;
   elements?: SlackTextElement[];
@@ -33,8 +34,13 @@ interface SlackTextElement {
 
 function readBlockText(element: SlackTextElement): string {
   if (element.type === 'user' && element.user_id) return `<@${element.user_id}>`;
+  if (element.type === 'channel' && element.channel_id) return `<#${element.channel_id}>`;
   if (element.type === 'emoji' && element.name) return `:${element.name}:`;
-  if (element.type === 'link') return typeof element.text === 'string' ? element.text : element.url ?? '';
+  if (element.type === 'link' && element.url) {
+    return typeof element.text === 'string' && element.text && element.text !== element.url
+      ? `<${element.url}|${element.text}>`
+      : `<${element.url}>`;
+  }
   if (typeof element.text === 'string') return element.text;
   const parts = [
     ...(element.text ? [element.text] : []),
@@ -51,6 +57,14 @@ function readMessageText(message: { text?: string; blocks?: SlackTextElement[] }
   const fallback = message.text ?? '';
   const blockText = (message.blocks ?? []).map(readBlockText).filter(Boolean).join('\n');
   if (!blockText || fallback.includes(blockText)) return fallback;
+  // Slack can include the display name alongside the same channel ID in fallback text.
+  if (fallback.replace(/<#([A-Z0-9]+)\|[^>]*>/g, '<#$1>') === blockText) return fallback;
+  // Some fallbacks contain only the visible label of a formatted link.
+  const visibleText = blockText.replace(
+    /<([a-z][a-z0-9+.-]*:[^<>|]*)(?:\|([^<>]*))?>/gi,
+    (_link, url: string, label?: string) => label ?? url,
+  );
+  if (fallback && fallback === visibleText) return fallback;
   if (!fallback || blockText.includes(fallback)) return blockText;
   return `${fallback}\n${blockText}`;
 }
