@@ -61,7 +61,7 @@ export const PROVIDER_CONFIGS: Record<Provider, ProviderConfig> = {
               <div>Run in terminal:</div>
               <code className="text-sm">
                 claude mcp add --transport http --scope user core-memory
-                https://app.getcore.me/api/v1/mcp?source=Claude-Code
+                "https://app.getcore.me/api/v1/mcp?source=Claude-Code"
               </code>
             </div>
           </StepCodeBlock>
