@@ -417,7 +417,7 @@ url = "https://app.getcore.me/api/v1/mcp?source=codex"`}
                 {`{
   "mcpServers": {
     "core-memory": {
-      "serverUrl": "https://app.getcore.me/api/v1/mcp/source=windsurf",
+      "serverUrl": "https://app.getcore.me/api/v1/mcp?source=windsurf",
       "headers": {
         "Authorization": "Bearer <YOUR_API_KEY>"
       }
