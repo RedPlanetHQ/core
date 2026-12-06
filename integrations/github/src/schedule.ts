@@ -132,9 +132,21 @@ async function processNotifications(
               }
               break;
 
-            case 'comment':
-              title = `${githubData.user?.login} commented on ${isIssue ? 'issue' : 'PR'} #${githubData.number} in ${repository.full_name}: ${githubData.body}`;
+            case 'comment': {
+              const thread = `${isIssue ? 'issue' : 'PR'} #${githubData.number} in ${repository.full_name}`;
+              title = `Update on ${thread}: ${githubData.title}`;
+              const commentUrl = subject.latest_comment_url;
+              if (commentUrl?.startsWith('https://api.github.com/') && commentUrl !== subject.url) {
+                try {
+                  const comment = await getGithubData(commentUrl, accessToken);
+                  title = `Latest comment on ${thread} by ${comment.user?.login || 'unknown user'}: ${comment.body ?? ''}`;
+                  sourceURL = comment.html_url || sourceURL;
+                } catch {
+                  // The comment may have been deleted since GitHub sent the notification.
+                }
+              }
               break;
+            }
 
             case 'manual':
               title = `${username} subscribed to ${isIssue ? 'issue' : 'PR'} #${githubData.number} in ${repository.full_name}: ${githubData.title}`;
