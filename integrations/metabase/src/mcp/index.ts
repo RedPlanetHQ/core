@@ -41,6 +41,7 @@ const ExecuteQuerySchema = z.object({
 const AddCardToDashboardSchema = z.object({
   dashboard_id: z.number().describe('Dashboard ID to add the card to'),
   card_id: z.number().describe('Card/question ID to attach'),
+  dashboard_tab_id: z.number().int().positive().optional().describe('Destination dashboard tab ID. Defaults to the first tab when the dashboard uses tabs.'),
   row: z.number().optional().describe('Grid row position. Defaults to placement below existing cards'),
   col: z.number().optional().describe('Grid column position. Defaults to 0'),
   size_x: z.number().optional().describe('Width in grid units (1-24). Defaults to 12'),
@@ -242,26 +243,33 @@ export async function callTool(name: string, args: any, config: Record<string, s
     }
 
     case 'add_card_to_dashboard': {
-      const { dashboard_id, card_id, row, col, size_x, size_y } =
+      const { dashboard_id, card_id, dashboard_tab_id, row, col, size_x, size_y } =
         AddCardToDashboardSchema.parse(args);
 
       const dashboardResp = await client.get(`/dashboard/${dashboard_id}`);
-      const existing = Array.isArray(dashboardResp.data?.dashcards)
-        ? dashboardResp.data.dashcards
-        : [];
+      const { dashcards: existing, tabs = [] } = dashboardResp.data;
+      if (!Array.isArray(existing) || !Array.isArray(tabs)) {
+        throw new Error('Cannot read the current dashboard layout');
+      }
+      const tabId = dashboard_tab_id ?? tabs[0]?.id;
+      if (dashboard_tab_id !== undefined && !tabs.some(tab => tab.id === dashboard_tab_id)) {
+        throw new Error('The selected tab does not belong to this dashboard');
+      }
+      const destinationCards = existing.filter(card => (card.dashboard_tab_id ?? undefined) === tabId);
 
       const width = size_x ?? 12;
       const height = size_y ?? 8;
       const colPos = col ?? 0;
       const rowPos =
         row ??
-        existing.reduce(
+        destinationCards.reduce(
           (max: number, dc: any) => Math.max(max, (dc.row ?? 0) + (dc.size_y ?? 0)),
           0,
         );
 
       const newDashcard = {
         id: -1,
+        ...(tabId !== undefined && { dashboard_tab_id: tabId }),
         card_id,
         row: rowPos,
         col: colPos,
@@ -272,6 +280,7 @@ export async function callTool(name: string, args: any, config: Record<string, s
       };
 
       const response = await client.put(`/dashboard/${dashboard_id}`, {
+        ...(tabs.length > 0 && { tabs }),
         dashcards: [...existing, newDashcard],
       });
       return JSON.stringify(response.data, null, 2);
