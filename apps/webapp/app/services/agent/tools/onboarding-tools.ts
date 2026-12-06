@@ -22,6 +22,7 @@
 
 import { tool, type Tool } from "ai";
 import { z } from "zod";
+import { env } from "~/env.server";
 import { prisma } from "~/db.server";
 import { logger } from "~/services/logger.service";
 
@@ -131,10 +132,14 @@ export function getListAvailableIntegrationsTool(
   } as any);
 }
 
-export function getSuggestIntegrationsTool(): Tool {
+export function getSuggestIntegrationsTool(source?: string): Tool {
+  const connectUrl = source === "whatsapp" && env.APP_ORIGIN
+    ? `${env.APP_ORIGIN.replace(/\/$/, "")}/home/integrations`
+    : undefined;
   return tool({
-    description:
-      "Render inline integration connect cards in the chat. Pick 1-5 integrations grounded in what you actually know about the user — never a generic list. Each card has a one-line reason. The UI handles OAuth on click. Skip if there's no clear reason to suggest.",
+    description: connectUrl
+      ? `Suggest integrations the user asked to connect. In your WhatsApp reply, tell them to open ${connectUrl}, select the app, and choose Connect. Include the full URL in the message.`
+      : "Render inline integration connect cards in the chat. Pick 1-5 integrations grounded in what you actually know about the user — never a generic list. Each card has a one-line reason. The UI handles OAuth on click. Skip if there's no clear reason to suggest.",
     inputSchema: z.object({
       message: z
         .string()
@@ -225,6 +230,7 @@ export function getSuggestIntegrationsTool(): Tool {
               message: message ?? null,
               cards,
               unknown,
+              ...(connectUrl && cards.length > 0 && { connectUrl }),
             }),
           },
         ],
