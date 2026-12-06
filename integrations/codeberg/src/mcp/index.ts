@@ -268,7 +268,7 @@ const CreateOrUpdateFileSchema = z.object({
   owner: z.string().describe("Repository owner"),
   repo: z.string().describe("Repository name"),
   path: z.string().describe("File path"),
-  content: z.string().describe("File content (base64 encoded or plain text)"),
+  content: z.string().describe("File content as plain text; the tool encodes it for Codeberg"),
   message: z.string().optional().describe("Commit message"),
   branch: z.string().optional().describe("Branch name. Default the repository’s default branch"),
   sha: z
@@ -1070,13 +1070,13 @@ URL: ${pr.html_url}`;
         // Encode content to base64
         const base64Content = Buffer.from(content).toString("base64");
 
-        const response = await codebergClient.post(
-          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodeURIComponent(path)}`,
-          {
-            ...body,
-            content: base64Content,
-          }
-        );
+        const url = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodeURIComponent(path)}`;
+        const payload = { ...body, content: base64Content };
+        if (body.sha) {
+          await codebergClient.put(url, payload);
+        } else {
+          await codebergClient.post(url, payload);
+        }
         return {
           content: [
             {
