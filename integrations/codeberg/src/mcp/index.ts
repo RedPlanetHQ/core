@@ -221,6 +221,11 @@ const GetPullRequestSchema = z.object({
   pull_number: z.number().describe("Pull request number"),
 });
 
+const ListPullRequestFilesSchema = GetPullRequestSchema.extend({
+  page: z.number().int().positive().default(1).describe("Page number (1-based)"),
+  limit: z.number().int().positive().default(30).describe("Files per page"),
+});
+
 const CreatePullRequestSchema = z.object({
   owner: z.string().describe("Repository owner"),
   repo: z.string().describe("Repository name"),
@@ -418,6 +423,11 @@ export async function getTools() {
       name: "list_pull_requests",
       description: "List pull requests in a repository",
       inputSchema: zodToJsonSchema(ListPullRequestsSchema),
+    },
+    {
+      name: "list_pull_request_files",
+      description: "List one page of changed files in a pull request, including rename details and line counts.",
+      inputSchema: zodToJsonSchema(ListPullRequestFilesSchema),
     },
     {
       name: "get_pull_request",
@@ -961,6 +971,15 @@ URL: ${pr.html_url}`;
             },
           ],
         };
+      }
+
+      case "list_pull_request_files": {
+        const { owner, repo, pull_number, page, limit } = ListPullRequestFilesSchema.parse(args);
+        const response = await codebergClient.get(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${pull_number}/files`,
+          { params: { page, limit } }
+        );
+        return { content: [{ type: "text", text: JSON.stringify(response.data, null, 2) }] };
       }
 
       case "get_pull_request": {
