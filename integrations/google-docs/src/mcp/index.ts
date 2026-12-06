@@ -81,22 +81,42 @@ function findDocumentTab(tabs: docs_v1.Schema$Tab[], tabId: string): docs_v1.Sch
   return undefined;
 }
 
-function readStructuralText(content: docs_v1.Schema$StructuralElement[] = []): string {
+interface DocumentHeading {
+  headingId: string;
+  title: string;
+  startIndex?: number | null;
+  endIndex?: number | null;
+}
+
+function readStructuralText(
+  content: docs_v1.Schema$StructuralElement[] = [],
+  headings?: DocumentHeading[]
+): string {
   let text = '';
 
   for (const element of content) {
     if (element.paragraph) {
-      for (const part of element.paragraph.elements ?? []) {
-        text += part.textRun?.content ?? '';
+      const paragraphText = (element.paragraph.elements ?? [])
+        .map(part => part.textRun?.content ?? '')
+        .join('');
+      text += paragraphText;
+      const headingId = element.paragraph.paragraphStyle?.headingId;
+      if (headings && headingId) {
+        headings.push({
+          headingId,
+          title: paragraphText.trimEnd(),
+          startIndex: element.startIndex,
+          endIndex: element.endIndex,
+        });
       }
     } else if (element.table) {
       for (const row of element.table.tableRows ?? []) {
         for (const cell of row.tableCells ?? []) {
-          text += readStructuralText(cell.content ?? []);
+          text += readStructuralText(cell.content ?? [], headings);
         }
       }
     } else if (element.tableOfContents) {
-      text += readStructuralText(element.tableOfContents.content ?? []);
+      text += readStructuralText(element.tableOfContents.content ?? [], headings);
     }
   }
 
@@ -151,6 +171,10 @@ const CloneDocumentSchema = z.object({
 const ReadDocumentSchema = z.object({
   documentId: z.string().describe('ID of the document to read'),
   tabId: z.string().trim().min(1).optional().describe('Tab ID. Omit to read the first tab.'),
+  includeHeadings: z
+    .boolean()
+    .optional()
+    .describe('Include a JSON outline with heading IDs and UTF-16 start/end indexes in the selected tab.'),
   suggestionsViewMode: z
     .enum([
       'DEFAULT_FOR_CURRENT_ACCESS',
@@ -423,7 +447,8 @@ export async function callTool(
           if (!tab) throw new Error(`Document tab "${validatedArgs.tabId}" was not found`);
           body = tab.documentTab?.body;
         }
-        const textContent = readStructuralText(body?.content ?? []);
+        const headings: DocumentHeading[] | undefined = validatedArgs.includeHeadings ? [] : undefined;
+        const textContent = readStructuralText(body?.content ?? [], headings);
 
         return {
           content: [
@@ -431,6 +456,7 @@ export async function callTool(
               type: 'text',
               text: `Document: ${response.data.title}\nID: ${response.data.documentId}\n\nContent:\n${textContent}`,
             },
+            ...(headings ? [{ type: 'text' as const, text: JSON.stringify(headings) }] : []),
           ],
         };
       }
