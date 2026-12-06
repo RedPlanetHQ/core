@@ -20,6 +20,55 @@ function createActivityMessage(params: SlackActivityCreateParams) {
   };
 }
 
+interface SlackTextElement {
+  type: string;
+  text?: string | SlackTextElement;
+  url?: string;
+  user_id?: string;
+  channel_id?: string;
+  name?: string;
+  alt_text?: string;
+  elements?: SlackTextElement[];
+  fields?: SlackTextElement[];
+}
+
+function readBlockText(element: SlackTextElement): string {
+  if (element.type === 'user' && element.user_id) return `<@${element.user_id}>`;
+  if (element.type === 'channel' && element.channel_id) return `<#${element.channel_id}>`;
+  if (element.type === 'emoji' && element.name) return `:${element.name}:`;
+  if (element.type === 'link' && element.url) {
+    return typeof element.text === 'string' && element.text && element.text !== element.url
+      ? `<${element.url}|${element.text}>`
+      : `<${element.url}>`;
+  }
+  if (typeof element.text === 'string') return element.text;
+  const parts = [
+    ...(element.text ? [element.text] : []),
+    ...(element.fields ?? []),
+    ...(element.elements ?? []),
+  ];
+  if (parts.length === 0) return element.alt_text ?? '';
+  const inline = ['rich_text_section', 'rich_text_quote', 'rich_text_preformatted'].includes(element.type);
+  const separator = inline ? '' : '\n';
+  return parts.map(readBlockText).filter(Boolean).join(separator);
+}
+
+function readMessageText(message: { text?: string; blocks?: SlackTextElement[] }): string {
+  const fallback = message.text ?? '';
+  const blockText = (message.blocks ?? []).map(readBlockText).filter(Boolean).join('\n');
+  if (!blockText || fallback.includes(blockText)) return fallback;
+  // Slack can include the display name alongside the same channel ID in fallback text.
+  if (fallback.replace(/<#([A-Z0-9]+)\|[^>]*>/g, '<#$1>') === blockText) return fallback;
+  // Some fallbacks contain only the visible label of a formatted link.
+  const visibleText = blockText.replace(
+    /<([a-z][a-z0-9+.-]*:[^<>|]*)(?:\|([^<>]*))?>/gi,
+    (_link, url: string, label?: string) => label ?? url,
+  );
+  if (fallback && fallback === visibleText) return fallback;
+  if (!fallback || blockText.includes(fallback)) return blockText;
+  return `${fallback}\n${blockText}`;
+}
+
 async function getMessage(accessToken: string, channel: string, ts: string) {
   const result = await axios.get('https://slack.com/api/conversations.history', {
     headers: {
@@ -67,7 +116,8 @@ export const createActivityEvent = async (
     const ts = event.item.ts;
 
     const eventMessage = await getMessage(accessToken, channel, ts);
-    const mentionedUsers = getMentionUsers(eventMessage.text);
+    const messageText = readMessageText(eventMessage);
+    const mentionedUsers = getMentionUsers(messageText);
 
     const [userDetails, conversationInfo] = await Promise.all([
       getUserDetails([eventMessage.user, ...mentionedUsers], config.access_token),
@@ -76,7 +126,7 @@ export const createActivityEvent = async (
 
     const userIdMap = new Map(userDetails.map((user) => [user.id, user]));
 
-    const eventMessageText = eventMessage.text.replace(/<@U\w+>/g, (match: string) => {
+    const eventMessageText = messageText.replace(/<@U\w+>/g, (match: string) => {
       const userId = match.replace(/<@|>/g, '');
       const user = userIdMap.get(userId);
       return user ? `@${user.real_name}|${userId}` : match;
