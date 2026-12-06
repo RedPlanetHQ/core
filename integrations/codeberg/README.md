@@ -11,6 +11,7 @@ The Codeberg integration allows you to interact with your Codeberg repositories,
 ### 🔗 MCP Tools
 - **Repositories**: List your repositories, get repository details.
 - **Issues**: List issues, get issue details, create new issues.
+- **Pull requests**: List changed files and their line counts with `list_pull_request_files`. Use `page` and `limit` to read further pages.
 - **Labels**: List, create, update, and delete repository labels.
 
 ## Authentication
