@@ -23,6 +23,9 @@ model Activity {
   integrationAccount   IntegrationAccount? @relation(fields: [integrationAccountId], references: [id], onDelete: Cascade)
   integrationAccountId String?
 
+  webhookDispatchPending Boolean @default(false)
+  caseDispatchPending    Boolean @default(false)
+
   rejectionReason String?
 
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
