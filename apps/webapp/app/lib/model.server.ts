@@ -215,6 +215,13 @@ function buildOpenAIProviderOptions(
     promptCacheKey: cacheKey,
   };
 
+  if (modelId === "gpt-6.1-sol" || modelId === "gpt-6.1-terra") {
+    // The installed SDK only recognizes older OpenAI reasoning model names.
+    options.forceReasoning = true;
+    options.reasoningEffort =
+      reasoningEffort ?? (modelId === "gpt-6.1-terra" ? "low" : "none");
+  }
+
   if (modelId.startsWith("gpt-5")) {
     if (modelId.includes("mini")) {
       options.reasoningEffort = "low";
@@ -567,13 +574,19 @@ export async function makeStructuredModelCall<T extends z.ZodType>(
   const agent = createAgent(model, undefined, undefined, agentApiOptions);
 
   try {
+    const structuredProviderOptions = providerOptions
+      ? {
+          ...providerOptions,
+          openai: { ...providerOptions.openai, strictJsonSchema: false },
+        }
+      : undefined;
     const result = await agent.generate(messages as any, {
-      structuredOutput: {
-        schema,
-        providerOptions: providerOptions
-          ? { ...providerOptions, openai: { ...providerOptions.openai, strictJsonSchema: false } }
-          : undefined,
-      },
+      // In Mastra's direct structured-output mode, provider options belong on
+      // the generation call. The nested options target a separate formatter.
+      ...(structuredProviderOptions?.openai.forceReasoning && {
+        providerOptions: structuredProviderOptions,
+      }),
+      structuredOutput: { schema, providerOptions: structuredProviderOptions },
       ...(temperature !== undefined && { temperature }),
     });
 

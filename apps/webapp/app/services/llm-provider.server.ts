@@ -150,9 +150,10 @@ export async function ensureDefaultProviders(): Promise<void> {
 
   // Dynamic model creation for env-specified models not in seed
 
-  if (env.MODEL) {
+  const defaultChatModelId = getDefaultChatModelId();
+  if (defaultChatModelId) {
     const chatModelExists = await prisma.lLMModel.findFirst({
-      where: { modelId: env.MODEL },
+      where: { modelId: defaultChatModelId },
     });
     if (!chatModelExists) {
       const targetProvider = await prisma.lLMProvider.findFirst({
@@ -162,15 +163,15 @@ export async function ensureDefaultProviders(): Promise<void> {
         await prisma.lLMModel.create({
           data: {
             providerId: targetProvider.id,
-            modelId: env.MODEL,
-            label: env.MODEL,
+            modelId: defaultChatModelId,
+            label: defaultChatModelId,
             complexity: "medium",
             supportsBatch: false,
             capabilities: ["chat"],
           },
         });
         logger.info(
-          `[LLM] Added custom chat model: ${env.MODEL} under ${env.CHAT_PROVIDER}`,
+          `[LLM] Added custom chat model: ${defaultChatModelId} under ${env.CHAT_PROVIDER}`,
         );
       }
     }
@@ -213,7 +214,24 @@ export function getDefaultChatProviderType(): string {
   return env.CHAT_PROVIDER;
 }
 
+function replaceRetiringOpenAIModel(modelId: string): string {
+  const prefix = modelId.startsWith("openai/") ? "openai/" : "";
+  switch (modelId.slice(prefix.length)) {
+    case "gpt-5":
+    case "gpt-5-2025-08-07":
+      return prefix + "gpt-6.1-sol";
+    case "gpt-5-mini":
+    case "gpt-5-mini-2025-08-07":
+      return prefix + "gpt-6.1-terra";
+    default:
+      return modelId;
+  }
+}
+
 export function getDefaultChatModelId(): string {
+  if (env.CHAT_PROVIDER === "openai" && !env.OPENAI_BASE_URL) {
+    return replaceRetiringOpenAIModel(env.MODEL);
+  }
   return env.MODEL;
 }
 
@@ -296,7 +314,19 @@ export async function getModelForUseCase(
     const modelConfig = meta.modelConfig as Record<string, unknown> | undefined;
 
     const tierPick = modelConfig?.[complexity] ?? modelConfig?.medium;
-    if (typeof tierPick === "string" && tierPick.length > 0) return tierPick;
+    if (typeof tierPick === "string" && tierPick.length > 0) {
+      const replacement = replaceRetiringOpenAIModel(tierPick);
+      if (
+        replacement !== tierPick &&
+        (tierPick.startsWith("openai/") ||
+          inferProviderFromModelId(tierPick) === "openai") &&
+        !env.OPENAI_BASE_URL &&
+        !(await resolveWorkspaceProviderBaseUrl(workspaceId, "openai"))
+      ) {
+        return replacement;
+      }
+      return tierPick;
+    }
 
     // Free plans are capped to the low tier. Explicit overrides above win;
     // paid plans and self-hosted (billing disabled) keep the requested tier.
@@ -329,7 +359,7 @@ export async function getModelForUseCase(
   }
 
   // 3. env fallback
-  return env.MODEL;
+  return getDefaultChatModelId();
 }
 
 /**
@@ -344,7 +374,7 @@ export async function getModelForUseCase(
 export async function resolveDefaultChatModelId(
   workspaceId: string | null | undefined,
 ): Promise<string> {
-  if (!workspaceId || !isBillingEnabled()) return env.MODEL;
+  if (!workspaceId || !isBillingEnabled()) return getDefaultChatModelId();
 
   const workspace = await prisma.workspace.findUnique({
     where: { id: workspaceId },
@@ -354,7 +384,7 @@ export async function resolveDefaultChatModelId(
     | "FREE"
     | "PRO"
     | "MAX";
-  if (isPaidPlan(planType)) return env.MODEL;
+  if (isPaidPlan(planType)) return getDefaultChatModelId();
 
   return getModelForUseCase("chat", workspaceId, "low");
 }
