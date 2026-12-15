@@ -279,6 +279,29 @@ MODEL=moonshot-v1-8k
 
 ---
 
+## Rapid-MLX (Local, Apple Silicon)
+
+Run models locally on an Apple Silicon Mac with [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX), an OpenAI-compatible server built on MLX. It does not check the API key, but CORE needs a non-empty value.
+
+```bash
+CHAT_PROVIDER=openai
+OPENAI_API_KEY=rapid-mlx
+OPENAI_BASE_URL=http://localhost:8000/v1   # http://host.docker.internal:8000/v1 when CORE runs in Docker
+OPENAI_API_MODE=chat_completions
+MODEL=qwen3.5-4b-4bit
+```
+
+Start the server before starting CORE:
+
+```bash
+pip install rapid-mlx
+rapid-mlx serve qwen3.5-4b-4bit
+```
+
+Rapid-MLX serves chat only. For embeddings, use the [local embedding backend](/self-hosting/embeddings) (`EMBEDDINGS_PROVIDER=local`) or Ollama.
+
+---
+
 ## Any OpenAI-compatible API
 
 CORE can connect to any provider that exposes an OpenAI-compatible API (e.g. LM Studio, vLLM, Together AI, Fireworks, etc.):
