@@ -291,11 +291,17 @@ OPENAI_API_MODE=chat_completions
 MODEL=qwen3.5-4b-4bit
 ```
 
-Start the server before starting CORE:
+Start the server before starting CORE (install with Homebrew, or `pip install rapid-mlx` on Python 3.12+):
 
 ```bash
-pip install rapid-mlx
-rapid-mlx serve qwen3.5-4b-4bit
+brew install rapid-mlx
+rapid-mlx serve qwen3.5-4b-4bit --port 8000
+```
+
+When CORE runs in Docker, also allow the Docker host name. The server rejects other `Host` headers by default, and the list replaces the loopback defaults:
+
+```bash
+rapid-mlx serve qwen3.5-4b-4bit --port 8000 --trusted-hosts localhost 127.0.0.1 host.docker.internal
 ```
 
 Rapid-MLX serves chat only. For embeddings, use the [local embedding backend](/self-hosting/embeddings) (`EMBEDDINGS_PROVIDER=local`) or Ollama.
