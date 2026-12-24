@@ -8,6 +8,7 @@ import { createAgent } from "~/lib/model.server";
 import { resolveModelForWorkspace } from "~/services/llm-provider.server";
 import { ExplorerResult } from "../types";
 import { keenableGetContents, keenableWebSearch } from "./keenable-web";
+import { searchApiWebSearch } from "./searchapi-web";
 
 const WEB_COMPLEXITY = "medium";
 
@@ -46,6 +47,28 @@ RULES:
 - For URLs: extract and summarize the main content.`;
 };
 
+// Used with a search-only backend, which has no get_page_contents tool.
+const getSearchOnlyPrompt = (timezone: string = "UTC") => {
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: timezone });
+
+  return `You are a Web Explorer. Search the web and answer from the results.
+
+TODAY: ${today} (${timezone})
+
+TOOLS:
+- web_search: Search the web for information. Returns titles, URLs, and snippets.
+
+EXECUTION:
+1. Search with a clear query. If the snippets are not enough, search again with a different query.
+2. Synthesize and return the key facts.
+
+RULES:
+- Facts only. No personality.
+- Cite sources when relevant (include URLs).
+- If search returns nothing useful, say so.
+- You cannot open pages. If the query asks to read a specific URL, say that page reading is not configured, and return what search finds about it.`;
+};
+
 export async function runWebExplorer(
   query: string,
   timezone: string = "UTC",
@@ -57,9 +80,12 @@ export async function runWebExplorer(
   const exaApiKey = env.EXA_API_KEY;
   // Exa stays the default. Keenable is used only when EXA_API_KEY is unset.
   const keenableApiKey = exaApiKey ? undefined : env.KEENABLE_API_KEY;
-  if (!exaApiKey && !keenableApiKey) {
+  // SearchApi comes last because it searches but does not read pages.
+  const searchApiKey =
+    exaApiKey || keenableApiKey ? undefined : env.SEARCHAPI_API_KEY;
+  if (!exaApiKey && !keenableApiKey && !searchApiKey) {
     logger.warn(
-      "EXA_API_KEY (or KEENABLE_API_KEY) not configured, web search unavailable",
+      "EXA_API_KEY (or KEENABLE_API_KEY, SEARCHAPI_API_KEY) not configured, web search unavailable",
     );
     return {
       success: false,
@@ -94,6 +120,9 @@ export async function runWebExplorer(
         toolCalls++;
         logger.info(`WebExplorer: searching - ${query}`);
         try {
+          if (searchApiKey) {
+            return await searchApiWebSearch(searchApiKey, query, numResults || 5);
+          }
           if (!exa) {
             return await keenableWebSearch(keenableApiKey!, query, numResults || 5);
           }
@@ -118,7 +147,8 @@ ${highlights || text}`;
             })
             .join("\n\n");
         } catch (error: any) {
-          logger.error(exa ? "Exa search failed" : "Keenable search failed", error);
+          const backend = exa ? "Exa" : searchApiKey ? "SearchApi" : "Keenable";
+          logger.error(`${backend} search failed`, error);
           return `Search failed: ${error instanceof Error ? error.message : "unknown error"}`;
         }
       },
@@ -180,8 +210,8 @@ ${r.text || "No content available"}`;
 
     const agent = createAgent(
       modelId,
-      getWebExplorerPrompt(timezone),
-      tools,
+      searchApiKey ? getSearchOnlyPrompt(timezone) : getWebExplorerPrompt(timezone),
+      searchApiKey ? { web_search: tools.web_search } : tools,
       apiKey ? { apiKey, ...(baseUrl && { baseUrl }) } : undefined,
     );
     const result = await agent.generate(query, { maxSteps: 6 });
