@@ -227,6 +227,7 @@ const EnvironmentSchema = z
 
     EXA_API_KEY: z.string().optional(),
     KEENABLE_API_KEY: z.string().optional(),
+    SEARCHAPI_API_KEY: z.string().optional(),
     CUSTOM_MCP_ALLOW_NO_AUTH: z
       .string()
       .optional()
