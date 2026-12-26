@@ -34,7 +34,7 @@ it('returns heading IDs and Docs indexes for the requested tab only', async () =
   ).toMatchObject({ properties: { includeHeadings: { type: 'boolean' } } });
   const result = await callTool(
     'read_document',
-    { documentId: 'doc', tabId: 't.two', includeHeadings: true, suggestionsViewMode: 'PREVIEW_SUGGESTIONS_ACCEPTED' },
+    { documentId: 'doc', tabId: 't.two', includeHeadings: true },
     '',
     '',
     '',
@@ -67,4 +67,35 @@ it('returns a stale revision error without retrying an unconditional edit', asyn
   }, '', '', '', {});
   expect(batchUpdate).toHaveBeenCalledTimes(1);
   expect(result.content[0].text).toContain('Revision mismatch');
+});
+
+it.each([
+  'PREVIEW_WITHOUT_SUGGESTIONS',
+  'PREVIEW_SUGGESTIONS_ACCEPTED',
+  'DEFAULT_FOR_CURRENT_ACCESS',
+])('rejects %s only when an outline requires inline indexes', async (suggestionsViewMode) => {
+  get.mockClear().mockResolvedValue({ data: { body: { content: [] } } });
+  const args = { documentId: 'doc', suggestionsViewMode };
+  const result = await callTool('read_document', { ...args, includeHeadings: true }, '', '', '', {});
+  expect(result.content[0].text).toContain('requires SUGGESTIONS_INLINE');
+  expect(get).not.toHaveBeenCalled();
+
+  await callTool('read_document', args, '', '', '', {});
+  expect(get).toHaveBeenCalledWith(expect.objectContaining({ suggestionsViewMode }));
+});
+
+it('does not copy an unnamed person chip email into the outline', async () => {
+  const paragraph = {
+    paragraphStyle: { headingId: 'h.team' },
+    elements: [
+      { textRun: { content: 'Owner ' } },
+      { person: { personProperties: { email: 'ada@example.org' } } },
+    ],
+  };
+  get.mockResolvedValue({ data: { body: { content: [{ paragraph }] } } });
+  const result = await callTool('read_document', {
+    documentId: 'doc', includeHeadings: true, suggestionsViewMode: 'SUGGESTIONS_INLINE',
+  }, '', '', '', {});
+  expect(JSON.parse(result.content[1].text)[0].title).toBe('Owner [Person]');
+  expect(result.content[0].text).not.toContain('ada@example.org');
 });

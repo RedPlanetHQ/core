@@ -104,10 +104,13 @@ function readStructuralText(
       if (headings && headingId) {
         headings.push({
           headingId,
-          title: (element.paragraph.elements ?? []).map(part =>
-            part.textRun?.content ?? part.person?.personProperties?.name ??
-            part.person?.personProperties?.email ?? part.richLink?.richLinkProperties?.title ?? ''
-          ).join('').trimEnd(),
+          title: (element.paragraph.elements ?? [])
+            .map(part => {
+              if (part.person) return part.person.personProperties?.name || '[Person]';
+              return part.textRun?.content ?? part.richLink?.richLinkProperties?.title ?? '';
+            })
+            .join('')
+            .trimEnd(),
           startIndex: element.startIndex,
           endIndex: element.endIndex,
         });
@@ -177,7 +180,7 @@ const ReadDocumentSchema = z.object({
   includeHeadings: z
     .boolean()
     .optional()
-    .describe('Include heading IDs, tab-relative UTF-16 indexes, and the available revisionId. Uses SUGGESTIONS_INLINE. Pass tabId and requiredRevisionId when editing these positions.'),
+    .describe('Include heading IDs, tab-relative UTF-16 indexes, and the available revisionId. Omit suggestionsViewMode or set it to SUGGESTIONS_INLINE. Pass tabId and requiredRevisionId when editing these positions.'),
   suggestionsViewMode: z
     .enum([
       'DEFAULT_FOR_CURRENT_ACCESS',
@@ -445,6 +448,15 @@ export async function callTool(
 
       case 'read_document': {
         const validatedArgs = ReadDocumentSchema.parse(args);
+        if (
+          validatedArgs.includeHeadings &&
+          validatedArgs.suggestionsViewMode &&
+          validatedArgs.suggestionsViewMode !== 'SUGGESTIONS_INLINE'
+        ) {
+          throw new Error(
+            'includeHeadings requires SUGGESTIONS_INLINE. Omit includeHeadings to use a preview.'
+          );
+        }
         const response = await docs.documents.get({
           documentId: validatedArgs.documentId,
           suggestionsViewMode: validatedArgs.includeHeadings
