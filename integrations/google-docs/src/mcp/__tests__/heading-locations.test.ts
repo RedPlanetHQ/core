@@ -1,9 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { callTool, getTools } from '../index';
 
-const { get } = vi.hoisted(() => ({ get: vi.fn() }));
+const { get, batchUpdate } = vi.hoisted(() => ({ get: vi.fn(), batchUpdate: vi.fn() }));
 vi.mock('googleapis', () => ({
-  google: { docs: () => ({ documents: { get } }) },
+  google: { docs: () => ({ documents: { get, batchUpdate } }) },
 }));
 
 it('returns heading IDs and Docs indexes for the requested tab only', async () => {
@@ -14,12 +14,15 @@ it('returns heading IDs and Docs indexes for the requested tab only', async () =
       paragraphStyle: { namedStyleType: 'HEADING_2', headingId: id },
       elements: [
         { textRun: { content: 'Title' } },
+        { person: { personProperties: { name: 'Ada' } } },
+        { richLink: { richLinkProperties: { title: 'Plan' } } },
         { textRun: { content: '!\n' } },
       ],
     },
   });
   get.mockResolvedValue({
     data: {
+      revisionId: 'rev1',
       tabs: ['t.one', 't.two'].map((tabId) => ({
         tabProperties: { tabId },
         documentTab: { body: { content: [heading('h.' + tabId)] } },
@@ -31,14 +34,37 @@ it('returns heading IDs and Docs indexes for the requested tab only', async () =
   ).toMatchObject({ properties: { includeHeadings: { type: 'boolean' } } });
   const result = await callTool(
     'read_document',
-    { documentId: 'doc', tabId: 't.two', includeHeadings: true },
+    { documentId: 'doc', tabId: 't.two', includeHeadings: true, suggestionsViewMode: 'PREVIEW_SUGGESTIONS_ACCEPTED' },
     '',
     '',
     '',
     {},
   );
   expect(JSON.parse(result.content[1].text)).toEqual([
-    { headingId: 'h.t.two', title: 'Title!', startIndex: 8, endIndex: 15 },
+    { headingId: 'h.t.two', title: 'TitleAdaPlan!', startIndex: 8, endIndex: 15, tabId: 't.two', revisionId: 'rev1' },
   ]);
+  expect(get.mock.lastCall?.[0].suggestionsViewMode).toBe('SUGGESTIONS_INLINE');
   expect(result.content[0].text).toContain('Title!');
+});
+
+it.each([
+  ['format_text', { startIndex: 8, endIndex: 15, bold: true }, 'updateTextStyle', 'range'],
+  ['insert_image', { index: 8, imageUri: 'https://example.org/chart.png' }, 'insertInlineImage', 'location'],
+  ['insert_text', { index: 8, text: 'Hi' }, 'insertText', 'location'],
+] as const)('preserves the tab and revision for %s and supports older calls', async (name, args, action, field) => {
+  for (const options of [{ tabId: 't.two', requiredRevisionId: 'rev1' }, {}]) {
+    await callTool(name, { documentId: 'doc', ...args, ...options }, '', '', '', {});
+    const { requests, writeControl } = batchUpdate.mock.lastCall?.[0].requestBody;
+    expect(requests[0][action][field].tabId).toBe(options.tabId);
+    expect(writeControl).toEqual(options.requiredRevisionId ? { requiredRevisionId: 'rev1' } : undefined);
+  }
+});
+
+it('returns a stale revision error without retrying an unconditional edit', async () => {
+  batchUpdate.mockClear().mockRejectedValueOnce(new Error('Revision mismatch'));
+  const result = await callTool('insert_text', {
+    documentId: 'doc', text: 'Hi', index: 8, tabId: 't.two', requiredRevisionId: 'stale',
+  }, '', '', '', {});
+  expect(batchUpdate).toHaveBeenCalledTimes(1);
+  expect(result.content[0].text).toContain('Revision mismatch');
 });
