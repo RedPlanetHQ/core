@@ -36,6 +36,7 @@ import { DirectOrchestratorTools } from "../executors";
 import {
   getListAvailableIntegrationsTool,
   getSuggestIntegrationsTool,
+  type IntegrationDashboardContext,
   getCompleteOnboardingTool,
 } from "../tools/onboarding-tools";
 // Widget tools temporarily removed from the main agent's surface. Their
@@ -65,6 +66,7 @@ interface CreateCoreToolsParams {
   isBackgroundExecution?: boolean;
   /** True when user.onboardingComplete === false — enables complete_onboarding on the main agent. (progress_update and suggest_integrations are globally available.) */
   isOnboardingMode?: boolean;
+  integrationDashboard?: IntegrationDashboardContext;
   /** Task ID when running as a background task (for reschedule_self tool) */
   currentTaskId?: string;
   /** Channel name from the trigger's task config (for send_message tool) */
@@ -176,7 +178,11 @@ export async function createCoreTools(
 
   // suggest_integrations — global. Agent may offer connect cards
   // anytime, not just during onboarding.
-  tools["suggest_integrations"] = getSuggestIntegrationsTool();
+  tools["suggest_integrations"] = getSuggestIntegrationsTool(
+    source,
+    params.integrationDashboard,
+    workspaceId,
+  );
 
   // Inline-widget catalog — temporarily removed. The main agent doesn't
   // emit inline widgets in the current UI. Bring these back when we

@@ -22,8 +22,16 @@
 
 import { tool, type Tool } from "ai";
 import { z } from "zod";
+import { env } from "~/env.server";
 import { prisma } from "~/db.server";
 import { logger } from "~/services/logger.service";
+
+function visibleIntegrations(workspaceId?: string) {
+  return {
+    deleted: null,
+    OR: [{ workspaceId: null }, ...(workspaceId ? [{ workspaceId }] : [])],
+  };
+}
 
 export function getListAvailableIntegrationsTool(
   userId: string,
@@ -43,10 +51,7 @@ export function getListAvailableIntegrationsTool(
     execute: async ({ query }: { query?: string }) => {
       const [defs, accounts] = await Promise.all([
         prisma.integrationDefinitionV2.findMany({
-          where: {
-            deleted: null,
-            OR: [{ workspaceId: null }, { workspaceId }],
-          },
+          where: visibleIntegrations(workspaceId),
           select: {
             id: true,
             slug: true,
@@ -131,10 +136,44 @@ export function getListAvailableIntegrationsTool(
   } as any);
 }
 
-export function getSuggestIntegrationsTool(): Tool {
+function getDashboardConnectUrl(origin: string | undefined) {
+  if (!origin) return undefined;
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return undefined;
+  }
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (
+    !["https:", "http:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    ["localhost", "0.0.0.0", "[::1]", "[::]"].includes(host) ||
+    host.startsWith("127.") ||
+    host.endsWith(".localhost")
+  )
+    return undefined;
+  url.pathname = url.pathname.replace(/\/$/, "") + "/home/integrations";
+  url.search = "";
+  url.hash = "";
+  return url.href;
+}
+
+export interface IntegrationDashboardContext {
+  workspace: { name: string; slug: string } | null;
+}
+
+export function getSuggestIntegrationsTool(
+  source?: string,
+  dashboard?: IntegrationDashboardContext,
+  workspaceId?: string,
+): Tool {
   return tool({
     description:
-      "Render inline integration connect cards in the chat. Pick 1-5 integrations grounded in what you actually know about the user — never a generic list. Each card has a one-line reason. The UI handles OAuth on click. Skip if there's no clear reason to suggest.",
+      source === "whatsapp"
+        ? "Suggest relevant integrations. For recognized suggestions, follow the returned connection guidance and include the full connectUrl only when the result provides one."
+        : "Render inline integration connect cards in the chat. Pick 1-5 integrations grounded in what you actually know about the user — never a generic list. Each card has a one-line reason. The UI handles OAuth on click. Skip if there's no clear reason to suggest.",
     inputSchema: z.object({
       message: z
         .string()
@@ -175,7 +214,10 @@ export function getSuggestIntegrationsTool(): Tool {
       );
 
       const definitions = await prisma.integrationDefinitionV2.findMany({
-        where: { slug: { in: picks.map((p) => p.slug) } },
+        where: {
+          ...visibleIntegrations(workspaceId),
+          slug: { in: picks.map((p) => p.slug) },
+        },
         select: {
           id: true,
           slug: true,
@@ -217,6 +259,10 @@ export function getSuggestIntegrationsTool(): Tool {
         });
       }
 
+      const whatsapp = source === "whatsapp" && dashboard && cards.length > 0;
+      const connectUrl = whatsapp
+        ? getDashboardConnectUrl(env.APP_ORIGIN)
+        : undefined;
       return {
         content: [
           {
@@ -225,6 +271,12 @@ export function getSuggestIntegrationsTool(): Tool {
               message: message ?? null,
               cards,
               unknown,
+              ...(whatsapp && {
+                guidance:
+                  "Open Integrations in the Core dashboard, select the workspace for this WhatsApp conversation (include its returned name when available), then choose the suggested app and Connect.",
+                ...(dashboard?.workspace && { workspace: dashboard.workspace }),
+                ...(connectUrl && { connectUrl }),
+              }),
             }),
           },
         ],

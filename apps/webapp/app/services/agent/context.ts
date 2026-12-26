@@ -144,7 +144,7 @@ export async function buildAgentContext({
     }),
     prisma.workspace.findUnique({
       where: { id: workspaceId },
-      select: { name: true },
+      select: { name: true, slug: true },
     }),
     getCustomPersonalities(workspaceId),
     getWorkspaceChannelContext(workspaceId),
@@ -247,6 +247,9 @@ export async function buildAgentContext({
       availableChannels,
       isBackgroundExecution,
       isOnboardingMode,
+      integrationDashboard: user?.onboardingComplete && metadata?.planStepComplete
+        ? { workspace }
+        : undefined,
       currentTaskId: linkedTask?.id,
       triggerChannel: triggerContext?.trigger.channel,
       triggerChannelId: triggerContext?.trigger.channelId,
