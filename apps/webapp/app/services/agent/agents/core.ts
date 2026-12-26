@@ -176,7 +176,7 @@ export async function createCoreTools(
 
   // suggest_integrations — global. Agent may offer connect cards
   // anytime, not just during onboarding.
-  tools["suggest_integrations"] = getSuggestIntegrationsTool(source);
+  tools["suggest_integrations"] = getSuggestIntegrationsTool(source, workspaceId);
 
   // Inline-widget catalog — temporarily removed. The main agent doesn't
   // emit inline widgets in the current UI. Bring these back when we

@@ -132,14 +132,39 @@ export function getListAvailableIntegrationsTool(
   } as any);
 }
 
-export function getSuggestIntegrationsTool(source?: string): Tool {
-  const connectUrl = source === "whatsapp" && env.APP_ORIGIN
-    ? `${env.APP_ORIGIN.replace(/\/$/, "")}/home/integrations`
-    : undefined;
+function getDashboardConnectUrl(origin: string | undefined) {
+  if (!origin) return undefined;
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return undefined;
+  }
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (
+    !["https:", "http:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    ["localhost", "0.0.0.0", "[::1]", "[::]"].includes(host) ||
+    host.startsWith("127.") ||
+    host.endsWith(".localhost")
+  )
+    return undefined;
+  url.pathname = url.pathname.replace(/\/$/, "") + "/home/integrations";
+  url.search = "";
+  url.hash = "";
+  return url.href;
+}
+
+export function getSuggestIntegrationsTool(
+  source?: string,
+  workspaceId?: string,
+): Tool {
   return tool({
-    description: connectUrl
-      ? `Suggest integrations the user asked to connect. In your WhatsApp reply, tell them to open ${connectUrl}, select the app, and choose Connect. Include the full URL in the message.`
-      : "Render inline integration connect cards in the chat. Pick 1-5 integrations grounded in what you actually know about the user — never a generic list. Each card has a one-line reason. The UI handles OAuth on click. Skip if there's no clear reason to suggest.",
+    description:
+      source === "whatsapp"
+        ? "Suggest relevant integrations. For recognized suggestions, follow the returned connection guidance and include the full connectUrl only when the result provides one."
+        : "Render inline integration connect cards in the chat. Pick 1-5 integrations grounded in what you actually know about the user — never a generic list. Each card has a one-line reason. The UI handles OAuth on click. Skip if there's no clear reason to suggest.",
     inputSchema: z.object({
       message: z
         .string()
@@ -222,6 +247,18 @@ export function getSuggestIntegrationsTool(source?: string): Tool {
         });
       }
 
+      const whatsapp = source === "whatsapp" && cards.length > 0;
+      const connectUrl = whatsapp
+        ? getDashboardConnectUrl(env.APP_ORIGIN)
+        : undefined;
+      const workspace =
+        whatsapp && workspaceId
+          ? await prisma.workspace.findUnique({
+              where: { id: workspaceId },
+              select: { name: true, slug: true },
+            })
+          : null;
+
       return {
         content: [
           {
@@ -230,7 +267,12 @@ export function getSuggestIntegrationsTool(source?: string): Tool {
               message: message ?? null,
               cards,
               unknown,
-              ...(connectUrl && cards.length > 0 && { connectUrl }),
+              ...(whatsapp && {
+                guidance:
+                  "Open Integrations in the Core dashboard, select the workspace for this WhatsApp conversation (include its returned name when available), then choose the suggested app and Connect.",
+                ...(workspace && { workspace }),
+                ...(connectUrl && { connectUrl }),
+              }),
             }),
           },
         ],

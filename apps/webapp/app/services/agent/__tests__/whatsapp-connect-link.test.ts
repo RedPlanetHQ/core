@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { env } from "~/env.server";
 import { getSuggestIntegrationsTool } from "../tools/onboarding-tools";
 
 vi.mock("~/env.server", () => ({
@@ -7,6 +8,9 @@ vi.mock("~/env.server", () => ({
 vi.mock("~/services/logger.service", () => ({ logger: { info: vi.fn() } }));
 vi.mock("~/db.server", () => ({
   prisma: {
+    workspace: {
+      findUnique: vi.fn(async () => ({ name: "Sales", slug: "sales" })),
+    },
     integrationDefinitionV2: {
       findMany: async () => [
         { id: "1", slug: "linear", name: "Linear", spec: {} },
@@ -18,7 +22,7 @@ vi.mock("~/db.server", () => ({
 it.each(["whatsapp", "core"])(
   "provides connection guidance for %s",
   async (source) => {
-    const tool = getSuggestIntegrationsTool(source);
+    const tool = getSuggestIntegrationsTool(source, "workspace-1");
     const input = {
       picks: [{ slug: "linear", reason: "Track the team's issues" }],
     };
@@ -34,9 +38,37 @@ it.each(["whatsapp", "core"])(
       expect(payload.connectUrl).toBe(
         "https://core.example.org/home/integrations",
       );
-      expect(tool.description).toContain(payload.connectUrl);
+      expect(payload.workspace).toEqual({ name: "Sales", slug: "sales" });
+      expect(tool.description).not.toContain(payload.connectUrl);
     } else {
       expect(payload).not.toHaveProperty("connectUrl");
+    }
+  },
+);
+
+it.each([
+  ["http://localhost:5173", "linear", true],
+  ["http://127.0.0.1", "linear", true],
+  ["http://[::1]", "linear", true],
+  ["invalid", "linear", true],
+  ["https://core.example.org", "unknown", false],
+] as const)(
+  "handles origin %s and suggestion %s",
+  async (origin, slug, recognized) => {
+    const original = env.APP_ORIGIN;
+    try {
+      env.APP_ORIGIN = origin;
+      const tool = getSuggestIntegrationsTool("whatsapp", "workspace-1");
+      const result = (await tool.execute!(
+        { picks: [{ slug, reason: "Test" }] },
+        { toolCallId: "1", messages: [] },
+      )) as { content: { text: string }[] };
+      const payload = JSON.parse(result.content[0].text);
+      expect(payload).not.toHaveProperty("connectUrl");
+      expect(Boolean(payload.guidance)).toBe(recognized);
+      expect(Boolean(payload.workspace)).toBe(recognized);
+    } finally {
+      env.APP_ORIGIN = original;
     }
   },
 );
