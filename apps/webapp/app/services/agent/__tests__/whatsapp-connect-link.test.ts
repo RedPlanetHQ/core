@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { prisma } from "~/db.server";
 import { env } from "~/env.server";
 import { getSuggestIntegrationsTool } from "../tools/onboarding-tools";
 
@@ -9,9 +10,9 @@ vi.mock("~/services/logger.service", () => ({ logger: { info: vi.fn() } }));
 vi.mock("~/db.server", () => ({
   prisma: {
     integrationDefinitionV2: {
-      findMany: async () => [
+      findMany: vi.fn(async () => [
         { id: "1", slug: "linear", name: "Linear", spec: {} },
-      ],
+      ]),
     },
   },
 }));
@@ -87,3 +88,26 @@ it.each([undefined, { workspace: null }])(
     expect(Boolean(payload.guidance)).toBe(Boolean(context));
   },
 );
+
+it("limits suggestions to the active workspace and global catalog", async () => {
+  const tool = getSuggestIntegrationsTool("whatsapp", dashboard, "workspace-sales");
+  vi.mocked(prisma.integrationDefinitionV2.findMany).mockResolvedValueOnce([]);
+  const result = (await tool.execute!(
+    { picks: [{ slug: "foreign", reason: "Test" }] },
+    { toolCallId: "1", messages: [] },
+  )) as { content: { text: string }[] };
+  expect(prisma.integrationDefinitionV2.findMany).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      where: {
+        deleted: null,
+        OR: [{ workspaceId: null }, { workspaceId: "workspace-sales" }],
+        slug: { in: ["foreign"] },
+      },
+    }),
+  );
+  const payload = JSON.parse(result.content[0].text);
+  expect(payload.cards).toEqual([]);
+  expect(payload.unknown).toEqual(["foreign"]);
+  expect(payload).not.toHaveProperty("connectUrl");
+  expect(payload).not.toHaveProperty("guidance");
+});

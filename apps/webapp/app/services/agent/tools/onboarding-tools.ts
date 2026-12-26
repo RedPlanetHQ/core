@@ -26,6 +26,13 @@ import { env } from "~/env.server";
 import { prisma } from "~/db.server";
 import { logger } from "~/services/logger.service";
 
+function visibleIntegrations(workspaceId?: string) {
+  return {
+    deleted: null,
+    OR: [{ workspaceId: null }, ...(workspaceId ? [{ workspaceId }] : [])],
+  };
+}
+
 export function getListAvailableIntegrationsTool(
   userId: string,
   workspaceId: string,
@@ -44,10 +51,7 @@ export function getListAvailableIntegrationsTool(
     execute: async ({ query }: { query?: string }) => {
       const [defs, accounts] = await Promise.all([
         prisma.integrationDefinitionV2.findMany({
-          where: {
-            deleted: null,
-            OR: [{ workspaceId: null }, { workspaceId }],
-          },
+          where: visibleIntegrations(workspaceId),
           select: {
             id: true,
             slug: true,
@@ -163,6 +167,7 @@ export interface IntegrationDashboardContext {
 export function getSuggestIntegrationsTool(
   source?: string,
   dashboard?: IntegrationDashboardContext,
+  workspaceId?: string,
 ): Tool {
   return tool({
     description:
@@ -209,7 +214,10 @@ export function getSuggestIntegrationsTool(
       );
 
       const definitions = await prisma.integrationDefinitionV2.findMany({
-        where: { slug: { in: picks.map((p) => p.slug) } },
+        where: {
+          ...visibleIntegrations(workspaceId),
+          slug: { in: picks.map((p) => p.slug) },
+        },
         select: {
           id: true,
           slug: true,
