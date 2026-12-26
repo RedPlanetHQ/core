@@ -96,6 +96,11 @@ const channelReference = [
 
 it.each([
   { text: 'Reminder', blocks: [], expected: 'Reminder' },
+  ...['Tom &amp; Jerry', 'Tom & Jerry'].map((label) => ({
+    text: 'Read Tom &amp; Jerry today',
+    blocks: [{ type: 'mrkdwn', text: `Read <https://example.org|${label}> today` }],
+    expected: 'Read Tom &amp; Jerry today',
+  })),
   {
     text: 'Hi <!here>, Tom &amp; Jerry &lt;3',
     blocks: [{ type: 'rich_text_section', elements: [
@@ -221,4 +226,18 @@ it('sets an abort deadline on optional profile lookups', async () => {
   } finally {
     timeout.mockRestore();
   }
+});
+
+it('uses IDs when author and DM participant profile names are unavailable', async () => {
+  get
+    .mockResolvedValueOnce({ data: { messages: [{ ts: '1', user: 'UFAIL', text: 'Hello' }] } })
+    .mockResolvedValueOnce({ data: { channel: { is_im: true, user: 'W2' } } })
+    .mockResolvedValueOnce({ data: { permalink: 'https://example.org/message' } });
+  const [result] = await createActivityEvent(
+    { event: { type: 'reaction_added', reaction: 'eyes', item: { channel: 'D1', ts: '1' } } },
+    { access_token: 'test' },
+  );
+  expect(result.data.text).toContain('User UFAIL reacted');
+  expect(result.data.text).toContain('direct message with W2');
+  expect(result.data.text).not.toContain('undefined');
 });

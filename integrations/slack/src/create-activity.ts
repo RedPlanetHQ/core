@@ -79,6 +79,15 @@ function readBlockText(element: SlackTextElement, mention: RenderMention): strin
   return text.join(separator);
 }
 
+function normalizeSlackText(text: string): string {
+  return text
+    .replace(/<!(here|channel|everyone)>/g, '@$1')
+    .replace(/<#([A-Z0-9]+)\|[^>]*>/g, '<#$1>')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
 function readMessageText(
   message: { text?: string; blocks?: SlackTextElement[] },
   mention: RenderMention,
@@ -88,17 +97,14 @@ function readMessageText(
     .map((block) => readBlockText(block, mention))
     .filter(Boolean)
     .join('\n');
-  const comparable = fallback
-    .replace(/<!(here|channel|everyone)>/g, '@$1')
-    .replace(/<#([A-Z0-9]+)\|[^>]*>/g, '<#$1>')
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  const comparable = normalizeSlackText(fallback);
   if (!blockText || fallback.includes(blockText) || comparable.includes(blockText)) return fallback;
   // Some fallbacks contain only the visible label of a formatted link.
   const visibleText = blockText.replace(
     /<([a-z][a-z0-9+.-]*:[^<>|]*)(?:\|([^<>]*))?>/gi,
     (_link, url: string, label?: string) => label ?? url,
   );
-  if (comparable && comparable === visibleText) return fallback;
+  if (comparable && comparable === normalizeSlackText(visibleText)) return fallback;
   if (!fallback || blockText.includes(fallback) || blockText.includes(comparable)) return blockText;
   return `${fallback}\n${blockText}`;
 }
@@ -173,17 +179,22 @@ export const createActivityEvent = async (
       return user ? `@${user.real_name}|${id}` : `<@${id}>`;
     });
 
+    function displayUser(id?: string) {
+      if (!id) return 'unknown';
+      const user = userIdMap.get(id);
+      return user ? `${user.real_name}(${id})` : id;
+    }
+
     let conversationContext;
     if (conversationInfo.is_im) {
-      const dmUser = userIdMap.get(conversationInfo.user);
-      conversationContext = `direct message with ${dmUser?.real_name}(${conversationInfo.user})`;
+      conversationContext = `direct message with ${displayUser(conversationInfo.user)}`;
     } else if (conversationInfo.is_group) {
       conversationContext = `private channel ${conversationInfo.name}(${conversationInfo.id})`;
     } else {
       conversationContext = `channel ${conversationInfo.name}(${conversationInfo.id})`;
     }
 
-    const text = `User ${userIdMap.get(eventMessage.user)?.real_name}(${eventMessage.user}) reacted with eyes emoji in ${conversationContext} at ${eventMessage.ts}. Content: '${eventMessageText}'`;
+    const text = `User ${displayUser(eventMessage.user)} reacted with eyes emoji in ${conversationContext} at ${eventMessage.ts}. Content: '${eventMessageText}'`;
 
     const permalinkResponse = await axios.get(
       `https://slack.com/api/chat.getPermalink?channel=${channel}&message_ts=${ts}`,
