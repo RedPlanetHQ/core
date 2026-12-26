@@ -97,6 +97,14 @@ const channelReference = [
 it.each([
   { text: 'Reminder', blocks: [], expected: 'Reminder' },
   {
+    text: 'Hi <!here>, Tom &amp; Jerry &lt;3',
+    blocks: [{ type: 'rich_text_section', elements: [
+      { type: 'text', text: 'Hi ' }, { type: 'broadcast', range: 'here' },
+      { type: 'text', text: ', Tom & Jerry <3' },
+    ] }],
+    expected: 'Hi <!here>, Tom &amp; Jerry &lt;3',
+  },
+  {
     text: undefined,
     blocks: [
       { type: 'image', title: { type: 'plain_text', text: 'Report' }, alt_text: 'Sales chart' },
@@ -196,4 +204,21 @@ it.each([
   );
   expect(details).not.toHaveBeenCalledWith(['ULITERAL']);
   expect(result.data.text.split('Content: ')[1]).toBe(`'${expected}'`);
+});
+
+it('sets an abort deadline on optional profile lookups', async () => {
+  const { getUserDetails } = await vi.importActual<typeof import('../utils')>('../utils');
+  const controller = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+  try {
+    get.mockImplementationOnce((_url, { signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    const result = getUserDetails(['W2'], 'test');
+    expect(timeout).toHaveBeenCalledWith(5000);
+    controller.abort(new Error('deadline'));
+    await expect(result).rejects.toThrow('deadline');
+  } finally {
+    timeout.mockRestore();
+  }
 });

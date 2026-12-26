@@ -88,16 +88,18 @@ function readMessageText(
     .map((block) => readBlockText(block, mention))
     .filter(Boolean)
     .join('\n');
-  if (!blockText || fallback.includes(blockText)) return fallback;
-  // Slack can include the display name alongside the same channel ID in fallback text.
-  if (fallback.replace(/<#([A-Z0-9]+)\|[^>]*>/g, '<#$1>') === blockText) return fallback;
+  const comparable = fallback
+    .replace(/<!(here|channel|everyone)>/g, '@$1')
+    .replace(/<#([A-Z0-9]+)\|[^>]*>/g, '<#$1>')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  if (!blockText || fallback.includes(blockText) || comparable.includes(blockText)) return fallback;
   // Some fallbacks contain only the visible label of a formatted link.
   const visibleText = blockText.replace(
     /<([a-z][a-z0-9+.-]*:[^<>|]*)(?:\|([^<>]*))?>/gi,
     (_link, url: string, label?: string) => label ?? url,
   );
-  if (fallback && fallback === visibleText) return fallback;
-  if (!fallback || blockText.includes(fallback)) return blockText;
+  if (comparable && comparable === visibleText) return fallback;
+  if (!fallback || blockText.includes(fallback) || blockText.includes(comparable)) return blockText;
   return `${fallback}\n${blockText}`;
 }
 
