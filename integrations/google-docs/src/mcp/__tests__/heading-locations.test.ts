@@ -31,7 +31,14 @@ it('returns heading IDs and Docs indexes for the requested tab only', async () =
   });
   expect(
     (await getTools()).find((t) => t.name === 'read_document')?.inputSchema,
-  ).toMatchObject({ properties: { includeHeadings: { type: 'boolean' } } });
+  ).toMatchObject({
+    properties: {
+      includeHeadings: {
+        type: 'boolean',
+        description: expect.stringContaining('person display names and rich-link titles'),
+      },
+    },
+  });
   const result = await callTool(
     'read_document',
     { documentId: 'doc', tabId: 't.two', includeHeadings: true },

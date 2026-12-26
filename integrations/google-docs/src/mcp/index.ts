@@ -180,7 +180,12 @@ const ReadDocumentSchema = z.object({
   includeHeadings: z
     .boolean()
     .optional()
-    .describe('Include heading IDs, tab-relative UTF-16 indexes, and the available revisionId. Omit suggestionsViewMode or set it to SUGGESTIONS_INLINE. Pass tabId and requiredRevisionId when editing these positions.'),
+    .describe(
+      'Include heading IDs, titles, tab-relative UTF-16 indexes, and the available revisionId. ' +
+      'Titles include person display names and rich-link titles from heading chips. ' +
+      'Omit suggestionsViewMode or set it to SUGGESTIONS_INLINE. ' +
+      'Pass tabId and requiredRevisionId when editing these positions.'
+    ),
   suggestionsViewMode: z
     .enum([
       'DEFAULT_FOR_CURRENT_ACCESS',
