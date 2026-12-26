@@ -81,22 +81,48 @@ function findDocumentTab(tabs: docs_v1.Schema$Tab[], tabId: string): docs_v1.Sch
   return undefined;
 }
 
-function readStructuralText(content: docs_v1.Schema$StructuralElement[] = []): string {
+interface DocumentHeading {
+  headingId: string;
+  title: string;
+  startIndex?: number | null;
+  endIndex?: number | null;
+}
+
+function readStructuralText(
+  content: docs_v1.Schema$StructuralElement[] = [],
+  headings?: DocumentHeading[]
+): string {
   let text = '';
 
   for (const element of content) {
     if (element.paragraph) {
-      for (const part of element.paragraph.elements ?? []) {
-        text += part.textRun?.content ?? '';
+      const paragraphText = (element.paragraph.elements ?? [])
+        .map(part => part.textRun?.content ?? '')
+        .join('');
+      text += paragraphText;
+      const headingId = element.paragraph.paragraphStyle?.headingId;
+      if (headings && headingId) {
+        headings.push({
+          headingId,
+          title: (element.paragraph.elements ?? [])
+            .map(part => {
+              if (part.person) return part.person.personProperties?.name || '[Person]';
+              return part.textRun?.content ?? part.richLink?.richLinkProperties?.title ?? '';
+            })
+            .join('')
+            .trimEnd(),
+          startIndex: element.startIndex,
+          endIndex: element.endIndex,
+        });
       }
     } else if (element.table) {
       for (const row of element.table.tableRows ?? []) {
         for (const cell of row.tableCells ?? []) {
-          text += readStructuralText(cell.content ?? []);
+          text += readStructuralText(cell.content ?? [], headings);
         }
       }
     } else if (element.tableOfContents) {
-      text += readStructuralText(element.tableOfContents.content ?? []);
+      text += readStructuralText(element.tableOfContents.content ?? [], headings);
     }
   }
 
@@ -151,6 +177,15 @@ const CloneDocumentSchema = z.object({
 const ReadDocumentSchema = z.object({
   documentId: z.string().describe('ID of the document to read'),
   tabId: z.string().trim().min(1).optional().describe('Tab ID. Omit to read the first tab.'),
+  includeHeadings: z
+    .boolean()
+    .optional()
+    .describe(
+      'Include heading IDs, titles, tab-relative UTF-16 indexes, and the available revisionId. ' +
+      'Titles include person display names and rich-link titles from heading chips. ' +
+      'Omit suggestionsViewMode or set it to SUGGESTIONS_INLINE. ' +
+      'Pass tabId and requiredRevisionId when editing these positions.'
+    ),
   suggestionsViewMode: z
     .enum([
       'DEFAULT_FOR_CURRENT_ACCESS',
@@ -162,9 +197,14 @@ const ReadDocumentSchema = z.object({
     .describe('How to view suggestions in the document'),
 });
 
+const indexedEdit = {
+  tabId: z.string().trim().min(1).optional().describe('Tab ID from the heading outline. Omit to use the first tab.'),
+  requiredRevisionId: z.string().min(1).optional().describe('Use the revisionId from the heading outline to reject edits after the document changes.'),
+};
+
 const InsertTextSchema = z.object({
   documentId: z.string().describe('ID of the document'),
-  tabId: z.string().trim().min(1).optional().describe('Tab ID. Omit to use the first tab.'),
+  ...indexedEdit,
   text: z.string().describe('Text to insert'),
   index: z
     .number()
@@ -188,6 +228,7 @@ const ReplaceTextSchema = z.object({
 });
 
 const FormatTextSchema = z.object({
+  ...indexedEdit,
   documentId: z.string().describe('ID of the document'),
   startIndex: z.number().describe('Start index of text to format'),
   endIndex: z.number().describe('End index of text to format'),
@@ -206,6 +247,7 @@ const FormatTextSchema = z.object({
 });
 
 const InsertImageSchema = z.object({
+  ...indexedEdit,
   documentId: z.string().describe('ID of the document'),
   imageUri: z.string().describe('URI of the image to insert'),
   index: z
@@ -411,9 +453,20 @@ export async function callTool(
 
       case 'read_document': {
         const validatedArgs = ReadDocumentSchema.parse(args);
+        if (
+          validatedArgs.includeHeadings &&
+          validatedArgs.suggestionsViewMode &&
+          validatedArgs.suggestionsViewMode !== 'SUGGESTIONS_INLINE'
+        ) {
+          throw new Error(
+            'includeHeadings requires SUGGESTIONS_INLINE. Omit includeHeadings to use a preview.'
+          );
+        }
         const response = await docs.documents.get({
           documentId: validatedArgs.documentId,
-          suggestionsViewMode: validatedArgs.suggestionsViewMode,
+          suggestionsViewMode: validatedArgs.includeHeadings
+            ? 'SUGGESTIONS_INLINE'
+            : validatedArgs.suggestionsViewMode,
           ...(validatedArgs.tabId && { includeTabsContent: true }),
         });
 
@@ -423,7 +476,8 @@ export async function callTool(
           if (!tab) throw new Error(`Document tab "${validatedArgs.tabId}" was not found`);
           body = tab.documentTab?.body;
         }
-        const textContent = readStructuralText(body?.content ?? []);
+        const headings: DocumentHeading[] | undefined = validatedArgs.includeHeadings ? [] : undefined;
+        const textContent = readStructuralText(body?.content ?? [], headings);
 
         return {
           content: [
@@ -431,6 +485,11 @@ export async function callTool(
               type: 'text',
               text: `Document: ${response.data.title}\nID: ${response.data.documentId}\n\nContent:\n${textContent}`,
             },
+            ...(headings ? [{ type: 'text' as const, text: JSON.stringify(headings.map(heading => ({
+              ...heading,
+              tabId: validatedArgs.tabId,
+              revisionId: response.data.revisionId ?? undefined,
+            }))) }] : []),
           ],
         };
       }
@@ -440,6 +499,9 @@ export async function callTool(
         await docs.documents.batchUpdate({
           documentId: validatedArgs.documentId,
           requestBody: {
+            ...(validatedArgs.requiredRevisionId && {
+              writeControl: { requiredRevisionId: validatedArgs.requiredRevisionId },
+            }),
             requests: [
               {
                 insertText: {
@@ -564,12 +626,16 @@ export async function callTool(
         await docs.documents.batchUpdate({
           documentId: validatedArgs.documentId,
           requestBody: {
+            ...(validatedArgs.requiredRevisionId && {
+              writeControl: { requiredRevisionId: validatedArgs.requiredRevisionId },
+            }),
             requests: [
               {
                 updateTextStyle: {
                   range: {
                     startIndex: validatedArgs.startIndex,
                     endIndex: validatedArgs.endIndex,
+                    ...(validatedArgs.tabId && { tabId: validatedArgs.tabId }),
                   },
                   textStyle,
                   fields: fields.join(','),
@@ -601,11 +667,15 @@ export async function callTool(
         await docs.documents.batchUpdate({
           documentId: validatedArgs.documentId,
           requestBody: {
+            ...(validatedArgs.requiredRevisionId && {
+              writeControl: { requiredRevisionId: validatedArgs.requiredRevisionId },
+            }),
             requests: [
               {
                 insertInlineImage: {
                   location: {
                     index: validatedArgs.index,
+                    ...(validatedArgs.tabId && { tabId: validatedArgs.tabId }),
                   },
                   uri: validatedArgs.imageUri,
                   ...(Object.keys(objectSize).length > 0 && { objectSize }),
