@@ -156,9 +156,13 @@ function getDashboardConnectUrl(origin: string | undefined) {
   return url.href;
 }
 
+export interface IntegrationDashboardContext {
+  workspace: { name: string; slug: string } | null;
+}
+
 export function getSuggestIntegrationsTool(
   source?: string,
-  workspaceId?: string,
+  dashboard?: IntegrationDashboardContext,
 ): Tool {
   return tool({
     description:
@@ -247,18 +251,10 @@ export function getSuggestIntegrationsTool(
         });
       }
 
-      const whatsapp = source === "whatsapp" && cards.length > 0;
+      const whatsapp = source === "whatsapp" && dashboard && cards.length > 0;
       const connectUrl = whatsapp
         ? getDashboardConnectUrl(env.APP_ORIGIN)
         : undefined;
-      const workspace =
-        whatsapp && workspaceId
-          ? await prisma.workspace.findUnique({
-              where: { id: workspaceId },
-              select: { name: true, slug: true },
-            })
-          : null;
-
       return {
         content: [
           {
@@ -270,7 +266,7 @@ export function getSuggestIntegrationsTool(
               ...(whatsapp && {
                 guidance:
                   "Open Integrations in the Core dashboard, select the workspace for this WhatsApp conversation (include its returned name when available), then choose the suggested app and Connect.",
-                ...(workspace && { workspace }),
+                ...(dashboard?.workspace && { workspace: dashboard.workspace }),
                 ...(connectUrl && { connectUrl }),
               }),
             }),

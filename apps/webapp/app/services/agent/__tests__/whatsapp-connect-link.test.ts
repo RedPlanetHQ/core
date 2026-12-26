@@ -8,9 +8,6 @@ vi.mock("~/env.server", () => ({
 vi.mock("~/services/logger.service", () => ({ logger: { info: vi.fn() } }));
 vi.mock("~/db.server", () => ({
   prisma: {
-    workspace: {
-      findUnique: vi.fn(async () => ({ name: "Sales", slug: "sales" })),
-    },
     integrationDefinitionV2: {
       findMany: async () => [
         { id: "1", slug: "linear", name: "Linear", spec: {} },
@@ -19,10 +16,12 @@ vi.mock("~/db.server", () => ({
   },
 }));
 
+const dashboard = { workspace: { name: "Sales", slug: "sales" } };
+
 it.each(["whatsapp", "core"])(
   "provides connection guidance for %s",
   async (source) => {
-    const tool = getSuggestIntegrationsTool(source, "workspace-1");
+    const tool = getSuggestIntegrationsTool(source, dashboard);
     const input = {
       picks: [{ slug: "linear", reason: "Track the team's issues" }],
     };
@@ -58,7 +57,7 @@ it.each([
     const original = env.APP_ORIGIN;
     try {
       env.APP_ORIGIN = origin;
-      const tool = getSuggestIntegrationsTool("whatsapp", "workspace-1");
+      const tool = getSuggestIntegrationsTool("whatsapp", dashboard);
       const result = (await tool.execute!(
         { picks: [{ slug, reason: "Test" }] },
         { toolCallId: "1", messages: [] },
@@ -70,5 +69,21 @@ it.each([
     } finally {
       env.APP_ORIGIN = original;
     }
+  },
+);
+
+it.each([undefined, { workspace: null }])(
+  "returns recognized cards without workspace metadata",
+  async (context) => {
+    const tool = getSuggestIntegrationsTool("whatsapp", context);
+    const result = await tool.execute!(
+      { picks: [{ slug: "linear", reason: "Test" }] },
+      { toolCallId: "1", messages: [] },
+    ) as { content: { text: string }[] };
+    const payload = JSON.parse(result.content[0].text);
+    expect(payload.cards[0].slug).toBe("linear");
+    expect(payload).not.toHaveProperty("workspace");
+    expect(Boolean(payload.connectUrl)).toBe(Boolean(context));
+    expect(Boolean(payload.guidance)).toBe(Boolean(context));
   },
 );
