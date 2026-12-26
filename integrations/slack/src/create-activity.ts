@@ -28,12 +28,31 @@ interface SlackTextElement {
   channel_id?: string;
   name?: string;
   alt_text?: string;
+  title?: SlackTextElement;
+  accessory?: SlackTextElement;
+  range?: string;
+  usergroup_id?: string;
+  timestamp?: number;
+  format?: string;
+  fallback?: string;
   elements?: SlackTextElement[];
   fields?: SlackTextElement[];
 }
 
-function readBlockText(element: SlackTextElement): string {
-  if (element.type === 'user' && element.user_id) return `<@${element.user_id}>`;
+type RenderMention = (userId: string) => string;
+
+function renderMrkdwn(text: string, mention: RenderMention) {
+  return text.replace(/<@([UW]\w+)>/g, (_match, id: string) => mention(id));
+}
+
+function readBlockText(element: SlackTextElement, mention: RenderMention): string {
+  if (element.type === 'user' && element.user_id) return mention(element.user_id);
+  if (element.type === 'broadcast' && element.range) return `@${element.range}`;
+  if (element.type === 'usergroup' && element.usergroup_id)
+    return `<!subteam^${element.usergroup_id}>`;
+  if (element.type === 'date' && element.timestamp != null) {
+    return element.fallback || `<!date^${element.timestamp}^${element.format || '{date_short}'}>`;
+  }
   if (element.type === 'channel' && element.channel_id) return `<#${element.channel_id}>`;
   if (element.type === 'emoji' && element.name) return `:${element.name}:`;
   if (element.type === 'link' && element.url) {
@@ -41,21 +60,34 @@ function readBlockText(element: SlackTextElement): string {
       ? `<${element.url}|${element.text}>`
       : `<${element.url}>`;
   }
-  if (typeof element.text === 'string') return element.text;
+  if (typeof element.text === 'string') {
+    return element.type === 'mrkdwn' ? renderMrkdwn(element.text, mention) : element.text;
+  }
   const parts = [
+    ...(element.title ? [element.title] : []),
     ...(element.text ? [element.text] : []),
     ...(element.fields ?? []),
     ...(element.elements ?? []),
+    ...(element.accessory ? [element.accessory] : []),
   ];
-  if (parts.length === 0) return element.alt_text ?? '';
-  const inline = ['rich_text_section', 'rich_text_quote', 'rich_text_preformatted'].includes(element.type);
+  const text = parts.map((part) => readBlockText(part, mention)).filter(Boolean);
+  if (element.alt_text) text.push(element.alt_text);
+  const inline = ['rich_text_section', 'rich_text_quote', 'rich_text_preformatted'].includes(
+    element.type,
+  );
   const separator = inline ? '' : '\n';
-  return parts.map(readBlockText).filter(Boolean).join(separator);
+  return text.join(separator);
 }
 
-function readMessageText(message: { text?: string; blocks?: SlackTextElement[] }): string {
-  const fallback = message.text ?? '';
-  const blockText = (message.blocks ?? []).map(readBlockText).filter(Boolean).join('\n');
+function readMessageText(
+  message: { text?: string; blocks?: SlackTextElement[] },
+  mention: RenderMention,
+): string {
+  const fallback = renderMrkdwn(message.text ?? '', mention);
+  const blockText = (message.blocks ?? [])
+    .map((block) => readBlockText(block, mention))
+    .filter(Boolean)
+    .join('\n');
   if (!blockText || fallback.includes(blockText)) return fallback;
   // Slack can include the display name alongside the same channel ID in fallback text.
   if (fallback.replace(/<#([A-Z0-9]+)\|[^>]*>/g, '<#$1>') === blockText) return fallback;
@@ -116,20 +148,27 @@ export const createActivityEvent = async (
     const ts = event.item.ts;
 
     const eventMessage = await getMessage(accessToken, channel, ts);
-    const messageText = readMessageText(eventMessage);
-    const mentionedUsers = getMentionUsers(messageText);
+    const userIds = new Set<string>();
+    if (eventMessage.user) userIds.add(eventMessage.user);
+    readMessageText(eventMessage, (id) => {
+      userIds.add(id);
+      return `<@${id}>`;
+    });
 
-    const [userDetails, conversationInfo] = await Promise.all([
-      getUserDetails([eventMessage.user, ...mentionedUsers], config.access_token),
+    const [profiles, conversationInfo] = await Promise.all([
+      Promise.allSettled([...userIds].map((id) => getUserDetails([id], accessToken))),
       getConversationInfo(accessToken, channel),
     ]);
-
-    const userIdMap = new Map(userDetails.map((user) => [user.id, user]));
-
-    const eventMessageText = messageText.replace(/<@U\w+>/g, (match: string) => {
-      const userId = match.replace(/<@|>/g, '');
-      const user = userIdMap.get(userId);
-      return user ? `@${user.real_name}|${userId}` : match;
+    const userIdMap = new Map<string, { real_name: string }>();
+    for (const profile of profiles) {
+      if (profile.status === 'fulfilled') {
+        const user = profile.value[0];
+        if (user?.real_name) userIdMap.set(user.id, user);
+      }
+    }
+    const eventMessageText = readMessageText(eventMessage, (id) => {
+      const user = userIdMap.get(id);
+      return user ? `@${user.real_name}|${id}` : `<@${id}>`;
     });
 
     let conversationContext;
@@ -163,8 +202,3 @@ export const createActivityEvent = async (
 
   return [];
 };
-
-function getMentionUsers(message: string): string[] {
-  const mentionUsers = message.matchAll(/<@U\w+>/g);
-  return Array.from(mentionUsers).map((match) => match[0].replace(/<@|>/g, ''));
-}
