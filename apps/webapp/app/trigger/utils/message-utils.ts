@@ -4,6 +4,7 @@ import { addToQueue } from "./queue";
 import { triggerWebhookDelivery } from "../webhooks/webhook-delivery";
 import { logger } from "@trigger.dev/sdk";
 import { prisma } from "~/db.server";
+import { env } from "~/env.server";
 import { enqueueCase } from "~/lib/queue-adapter.server";
 
 export const createIntegrationAccount = async ({
@@ -145,6 +146,8 @@ export const createActivities = async ({
   }
 
   const isFathom = integrationAccount.integrationDefinition.slug === "fathom";
+  // BullMQ-only installs can run Fathom without a webhook dispatcher.
+  const webhooksEnabled = Boolean(env.TRIGGER_SECRET_KEY);
   const autoActivityRead = Boolean(
     (integrationAccount.settings as { autoActivityRead?: boolean } | null)
       ?.autoActivityRead,
@@ -174,7 +177,7 @@ export const createActivities = async ({
             {
               ...data,
               id: activityId,
-              webhookDispatchPending: true,
+              webhookDispatchPending: webhooksEnabled,
               caseDispatchPending: autoActivityRead,
             },
           ],
@@ -211,12 +214,18 @@ export const createActivities = async ({
     }),
   );
 
+  // Report dispatch failures to the sync runner after both destinations and
+  // the rest of the batch have had a chance to make progress.
+  let dispatchError: unknown;
   if (isFathom) {
     const pending = await prisma.activity.findMany({
       where: {
         integrationAccountId,
         deleted: null,
-        OR: [{ webhookDispatchPending: true }, { caseDispatchPending: true }],
+        OR: [
+          ...(webhooksEnabled ? [{ webhookDispatchPending: true }] : []),
+          { caseDispatchPending: true },
+        ],
       },
       select: {
         id: true,
@@ -236,41 +245,60 @@ export const createActivities = async ({
         : null;
 
     for (const activity of pending) {
-      if (activity.webhookDispatchPending) {
-        await triggerWebhookDelivery(
-          activity.id,
-          integrationAccount.workspaceId,
-          {
-            idempotencyKey: `activity-${activity.id}`,
-          },
-        );
-        await prisma.activity.update({
-          where: { id: activity.id },
-          data: { webhookDispatchPending: false },
-        });
+      if (webhooksEnabled && activity.webhookDispatchPending) {
+        try {
+          await triggerWebhookDelivery(
+            activity.id,
+            integrationAccount.workspaceId,
+            { idempotencyKey: `activity-${activity.id}` },
+          );
+          await prisma.activity.update({
+            where: { id: activity.id },
+            data: { webhookDispatchPending: false },
+          });
+        } catch (error) {
+          dispatchError ??= error;
+          logger.error("Webhook dispatch remains pending for the next sync", {
+            activityId: activity.id,
+            error,
+          });
+        }
       }
 
-      if (activity.caseDispatchPending) {
-        if (user?.email) {
-          await enqueueCase(
-            {
-              type: "activity",
-              integrationAccountId,
-              accountId: integrationAccount.accountId ?? integrationAccountId,
-              workspaceId: integrationAccount.workspaceId,
-              userId: integrationAccount.integratedById,
-              userEmail: user.email,
-              integrationSlug: integrationAccount.integrationDefinition.slug,
-              activitiesText: activity.text,
-              timezone: "UTC",
-            },
-            { activityId: activity.id },
-          );
-        }
+      if (!activity.caseDispatchPending) continue;
 
+      if (!autoActivityRead) {
+        // The user disabled activity processing after this recording was saved.
         await prisma.activity.update({
           where: { id: activity.id },
           data: { caseDispatchPending: false },
+        });
+        continue;
+      }
+      if (!user?.email) continue;
+
+      // Only the worker consumes the pending flag. A failed or ambiguous
+      // enqueue can be retried even after BullMQ has discarded the old job.
+      try {
+        await enqueueCase(
+          {
+            type: "activity",
+            integrationAccountId,
+            accountId: integrationAccount.accountId ?? integrationAccountId,
+            workspaceId: integrationAccount.workspaceId,
+            userId: integrationAccount.integratedById,
+            userEmail: user.email,
+            integrationSlug: integrationAccount.integrationDefinition.slug,
+            activitiesText: activity.text,
+            timezone: "UTC",
+          },
+          { activityId: activity.id },
+        );
+      } catch (error) {
+        dispatchError ??= error;
+        logger.error("CASE dispatch remains pending for the next sync", {
+          activityId: activity.id,
+          error,
         });
       }
     }
@@ -309,5 +337,6 @@ export const createActivities = async ({
     });
   }
 
+  if (dispatchError) throw dispatchError;
   return created.map(({ activityId, text }) => ({ activityId, text }));
 };

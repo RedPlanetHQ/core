@@ -1,5 +1,4 @@
 import { idempotencyKeys, queue, task } from "@trigger.dev/sdk";
-import { env } from "~/env.server";
 import { logger } from "~/services/logger.service";
 import { WebhookDeliveryStatus } from "@core/database";
 import {
@@ -204,9 +203,6 @@ export async function triggerWebhookDelivery(
   workspaceId: string,
   options?: { idempotencyKey: string },
 ) {
-  // BullMQ-only installations may run scheduled syncs without Trigger.dev.
-  if (options && !env.TRIGGER_SECRET_KEY) return;
-
   try {
     const triggerOptions = options
       ? {
