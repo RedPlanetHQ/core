@@ -35,7 +35,7 @@ import {
 } from "~/components/ui/popover";
 import { cn } from "~/lib/utils";
 
-export const DEFAULT_ELEVENLABS_VOICE_ID = "JBFqnCBsd6RMkjVDRZzb";
+export const DEFAULT_ELEVENLABS_VOICE_ID = "6WwXjDDEMyNmFG95zycZ";
 
 interface RemoteVoice {
   id: string;
@@ -51,9 +51,9 @@ interface RemoteVoice {
 // auth just to see what the picker looks like.
 const FALLBACK_VOICES: RemoteVoice[] = [
   {
-    id: "JBFqnCBsd6RMkjVDRZzb",
-    name: "George",
-    description: "calm British male",
+    id: "6WwXjDDEMyNmFG95zycZ",
+    name: "Eldrin",
+    description: "crisp British baritone",
     category: "premade",
     previewUrl: null,
     labels: null,
@@ -67,33 +67,25 @@ const FALLBACK_VOICES: RemoteVoice[] = [
     labels: null,
   },
   {
-    id: "EXAVITQu4vr4xnSDxMaL",
-    name: "Sarah",
-    description: "soft American female",
+    id: "OZ0L6eISlOejga3XjDFt",
+    name: "Talia",
+    description: "warm, soft guide",
     category: "premade",
     previewUrl: null,
     labels: null,
   },
   {
-    id: "IKne3meq5aSn9XLyUdCD",
-    name: "Charlie",
-    description: "casual Australian male",
+    id: "jSuBIjxMKhqIfb0wCK1F",
+    name: "Baxter",
+    description: "dry, calm Aussie",
     category: "premade",
     previewUrl: null,
     labels: null,
   },
   {
-    id: "pNInz6obpgDQGcFmaJgB",
-    name: "Adam",
-    description: "deep American male",
-    category: "premade",
-    previewUrl: null,
-    labels: null,
-  },
-  {
-    id: "nPczCjzI2devNBz1zQrb",
-    name: "Brian",
-    description: "deep narrator male",
+    id: "8dEUmyPMdDdK91vboYih",
+    name: "Sawyer",
+    description: "midnight storyteller",
     category: "premade",
     previewUrl: null,
     labels: null,
