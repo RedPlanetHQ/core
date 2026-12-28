@@ -92,6 +92,7 @@ export async function createConversation(
   workspaceId: string,
   userId: string,
   conversationData: CreateConversationDto,
+  beforeWrite?: () => Promise<void>,
 ) {
   const {
     title,
@@ -105,6 +106,7 @@ export async function createConversation(
 
   if (conversationId) {
     // Add a new message to an existing conversation
+    if (beforeWrite) await beforeWrite();
     const conversationHistory = await prisma.conversationHistory.create({
       data: {
         ...otherData,
@@ -163,7 +165,8 @@ export async function createConversation(
     fallbackMessage: conversationData.message,
   });
 
-  // Create a new conversation and its first message
+  // All lookups are complete. Fence recorded CASE work at the first write.
+  if (beforeWrite) await beforeWrite();
   const conversation = await prisma.conversation.create({
     data: {
       workspaceId,

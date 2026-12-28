@@ -148,6 +148,7 @@ export async function getOrCreateAsyncConversation(
   asyncJobId: string,
   source: string,
   message: string,
+  beforeWrite?: () => Promise<void>,
 ): Promise<string> {
   // Look for existing conversation for this async job
   const existing = await prisma.conversation.findFirst({
@@ -167,8 +168,10 @@ export async function getOrCreateAsyncConversation(
     existing._count.ConversationHistory < MAX_MESSAGES_PER_CONVERSATION
   ) {
     // Add trigger message to existing conversation
+    const messageId = crypto.randomUUID();
+    if (beforeWrite) await beforeWrite();
     await upsertConversationHistory(
-      crypto.randomUUID(),
+      messageId,
       [{ text: message, type: "text" }],
       existing.id,
       UserTypeEnum.System,
@@ -177,14 +180,18 @@ export async function getOrCreateAsyncConversation(
   }
 
   // Create new conversation (first run or existing one is full)
-  const conversation = await createConversation(workspaceId, userId, {
-    message,
-    parts: [{ text: message, type: "text" }],
-    source,
-    asyncJobId,
-    userType: UserTypeEnum.System,
-  });
+  const conversation = await createConversation(
+    workspaceId,
+    userId,
+    {
+      message,
+      parts: [{ text: message, type: "text" }],
+      source,
+      asyncJobId,
+      userType: UserTypeEnum.System,
+    },
+    beforeWrite,
+  );
 
   return conversation.conversationId;
 }
-

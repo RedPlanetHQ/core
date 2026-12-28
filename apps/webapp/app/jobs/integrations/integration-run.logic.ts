@@ -22,6 +22,7 @@ import {
 } from "@core/database";
 import { IntegrationEventType, type Message } from "@core/types";
 import { logger } from "~/services/logger.service";
+import { ActivityDispatchError } from "./activity-dispatch-error";
 
 /**
  * Payload for integration run job
@@ -277,13 +278,14 @@ async function executeCLICommand(
 /**
  * Handles CLI messages array and performs necessary actions based on message types
  */
-async function handleMessageResponse(
+export async function handleMessageResponse(
   messages: Message[],
   integrationDefinition: IntegrationDefinitionV2,
   workspaceId: string,
   userId: string,
   integrationAccountId: string | undefined,
   callbacks: IntegrationRunCallbacks,
+  event?: IntegrationEventType,
 ): Promise<any> {
   try {
     logger.info("Handling CLI message response", {
@@ -312,19 +314,27 @@ async function handleMessageResponse(
     const drainFathomDispatch =
       integrationDefinition.slug === "fathom" &&
       integrationAccountId &&
-      grouped["state"];
+      (grouped["state"] || event === IntegrationEventType.SYNC);
+    let pendingDispatch: ActivityDispatchError | undefined;
 
     if (
       (grouped["activity"] || drainFathomDispatch) &&
       callbacks.createActivities
     ) {
-      const activities = await callbacks.createActivities({
-        integrationAccountId: integrationAccountId as string,
-        messages: grouped["activity"] ?? [],
-        userId,
-      });
-
-      responses.activities = activities;
+      try {
+        responses.activities = await callbacks.createActivities({
+          integrationAccountId: integrationAccountId as string,
+          messages: grouped["activity"] ?? [],
+          userId,
+        });
+      } catch (error) {
+        // Only delivery failures are safe to defer. A persistence failure
+        // must stop us from checkpointing a partially saved window.
+        if (!drainFathomDispatch || !(error instanceof ActivityDispatchError)) {
+          throw error;
+        }
+        pendingDispatch = error;
+      }
     }
 
     // Handle "state" messages
@@ -336,6 +346,8 @@ async function handleMessageResponse(
 
       responses.state = state;
     }
+
+    if (pendingDispatch) throw pendingDispatch;
 
     // Handle "identifier" messages
     if (grouped["identifier"]) {
@@ -417,7 +429,7 @@ async function handleMessageResponse(
     logger.error("Failed to handle CLI message response", {
       error: error instanceof Error ? error.message : "Unknown error",
       integrationId: integrationDefinition.id,
-      messages,
+      messageCount: messages.length,
     });
     throw error;
   }
@@ -506,6 +518,7 @@ export async function processIntegrationRun(
       userId as string,
       integrationAccount?.id,
       callbacks,
+      event,
     );
 
     return {

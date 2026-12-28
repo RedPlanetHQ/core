@@ -120,10 +120,6 @@ export async function runCASEPipeline(
   }
 
   try {
-    // Both conversation paths can persist a message. Let recorded activities
-    // fence stale workers after credit checks and before the first write.
-    if (beforeEffects) await beforeEffects();
-
     // =========================================================================
     // Get or create conversation for this async job. Source = trigger type
     // slug so the sidebar History popover surfaces it under the right label
@@ -156,6 +152,7 @@ export async function runCASEPipeline(
           userType: UserTypeEnum.System,
           ...(pipelineAgentId ? { agentId: pipelineAgentId } : {}),
         },
+        beforeEffects,
       );
       conversationId = convResult.conversationId;
     } else {
@@ -168,6 +165,7 @@ export async function runCASEPipeline(
         entityId,
         conversationSource,
         entityText,
+        beforeEffects,
       );
     }
 
@@ -193,6 +191,7 @@ export async function runCASEPipeline(
       userMessage: `[Trigger fired] ${entityText}`,
       conversationId,
       skipUserMessage: true,
+      failOnGenerationError: Boolean(beforeEffects),
       messageUserType: UserTypeEnum.System,
       triggerContext: {
         trigger,

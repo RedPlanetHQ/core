@@ -5,6 +5,7 @@ import { triggerWebhookDelivery } from "../webhooks/webhook-delivery";
 import { logger } from "@trigger.dev/sdk";
 import { prisma } from "~/db.server";
 import { env } from "~/env.server";
+import { ActivityDispatchError } from "~/jobs/integrations/activity-dispatch-error";
 import { enqueueCase } from "~/lib/queue-adapter.server";
 
 export const createIntegrationAccount = async ({
@@ -216,7 +217,7 @@ export const createActivities = async ({
 
   // Report dispatch failures to the sync runner after both destinations and
   // the rest of the batch have had a chance to make progress.
-  let dispatchError: unknown;
+  let dispatchError: ActivityDispatchError | undefined;
   if (isFathom) {
     const now = new Date();
     const pending = await prisma.activity.findMany({
@@ -260,7 +261,9 @@ export const createActivities = async ({
             data: { webhookDispatchPending: false },
           });
         } catch (error) {
-          dispatchError ??= error;
+          dispatchError ??= new ActivityDispatchError(
+            error instanceof Error ? error.message : "Fathom dispatch failed",
+          );
           logger.error("Webhook dispatch remains pending for the next sync", {
             activityId: activity.id,
             error,
@@ -313,7 +316,9 @@ export const createActivities = async ({
           { activityId: activity.id },
         );
       } catch (error) {
-        dispatchError ??= error;
+        dispatchError ??= new ActivityDispatchError(
+          error instanceof Error ? error.message : "Fathom dispatch failed",
+        );
         logger.error("CASE dispatch remains pending for the next sync", {
           activityId: activity.id,
           error,
