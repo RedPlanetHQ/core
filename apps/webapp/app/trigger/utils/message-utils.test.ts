@@ -1,4 +1,7 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { IntegrationEventType, type Message } from "@core/types";
+import type { IntegrationDefinitionV2 } from "@core/database";
+import { handleMessageResponse } from "~/jobs/integrations/integration-run.logic";
 import { processCase } from "~/jobs/case/case.logic";
 import { createActivities } from "./message-utils";
 
@@ -13,12 +16,24 @@ const mocks = vi.hoisted(() => ({
   credits: vi.fn(),
   autoActivityRead: true,
   conversation: vi.fn(),
+  lookup: vi.fn(),
+  owner: vi.fn(),
+  insertConversation: vi.fn(),
+  token: vi.fn(),
   env: { TRIGGER_SECRET_KEY: "configured" as string | undefined },
   triggerWebhookDelivery: vi.fn(),
 }));
 
 vi.mock("~/db.server", () => ({
   prisma: {
+    conversation: {
+      findFirst: mocks.lookup,
+      create: mocks.insertConversation,
+      update: vi.fn(),
+    },
+    conversationHistory: { findFirst: vi.fn(), upsert: mocks.conversation },
+    agents: { findFirst: mocks.owner },
+    task: { findUnique: vi.fn() },
     activity: {
       create: mocks.create,
       createMany: mocks.createMany,
@@ -42,15 +57,17 @@ vi.mock("~/db.server", () => ({
 }));
 vi.mock("~/env.server", () => ({ env: mocks.env }));
 vi.mock("~/bullmq/queues", () => ({ caseQueue: { add: mocks.add } }));
-vi.mock("~/services/agent/context/decision-context", () => ({
-  buildDecisionContext: async () => ({}),
-  getOrCreateAsyncConversation: mocks.conversation,
+vi.mock("~/services/telemetry.server", () => ({
+  trackFeatureUsage: async () => {},
+}));
+vi.mock("~/services/conversation-pubsub.server", () => ({
+  publishRowEvent: vi.fn(),
 }));
 vi.mock("~/models/workspace.server", () => ({
   getWorkspacePersona: async () => null,
 }));
 vi.mock("~/services/personalAccessToken.server", () => ({
-  getOrCreatePersonalAccessToken: async () => ({ token: "test" }),
+  getOrCreatePersonalAccessToken: mocks.token,
 }));
 vi.mock("@redplanethq/sdk", () => ({ CoreClient: class {} }));
 vi.mock("~/services/agent/orchestrator-tools.http", () => ({
@@ -63,9 +80,6 @@ vi.mock("~/services/byok.server", () => ({
   isWorkspaceBYOK: async () => false,
 }));
 vi.mock("~/trigger/utils/utils", () => ({ hasCredits: mocks.credits }));
-vi.mock("~/services/conversation.server", () => ({
-  createConversation: vi.fn(),
-}));
 vi.mock("~/services/channel.server", () => ({
   getWorkspaceChannelContext: async () => ({
     resolveChannel: () => ({ channelType: "email" }),
@@ -95,13 +109,26 @@ interface ActivityRow {
 
 const stored = new Map<string, ActivityRow>();
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 beforeEach(() => {
   vi.resetAllMocks();
   stored.clear();
   mocks.env.TRIGGER_SECRET_KEY = "configured";
   mocks.autoActivityRead = true;
   mocks.credits.mockResolvedValue(true);
-  mocks.conversation.mockResolvedValue("conversation");
+  mocks.token.mockResolvedValue({ token: "test" });
+  mocks.lookup.mockResolvedValue({
+    id: "conversation",
+    _count: { ConversationHistory: 1 },
+  });
+  mocks.conversation.mockResolvedValue({ id: "message" });
+  mocks.insertConversation.mockResolvedValue({
+    id: "new",
+    ConversationHistory: [{ id: "first" }],
+  });
   mocks.runAgent.mockResolvedValue({ responseText: "done" });
   mocks.add.mockImplementation(async (_name, payload, { jobId }) => {
     await processCase(payload);
@@ -114,6 +141,8 @@ beforeEach(() => {
       row.workspaceId !== where.workspaceId ||
       row.integrationAccountId !== where.integrationAccountId ||
       row.caseDispatchPending !== where.caseDispatchPending ||
+      (where.integrationAccount?.is?.settings && !mocks.autoActivityRead) ||
+      (where.integrationAccount?.isNot && mocks.autoActivityRead) ||
       (where.caseEffectsStartedAt === null &&
         row.caseEffectsStartedAt !== null) ||
       (where.OR &&
@@ -187,6 +216,7 @@ it("dispatches each stored recording once per integration account", async () => 
     "case",
     expect.objectContaining({
       activityId,
+      type: "recorded_activity",
       activitiesText: "Meeting notes 123",
     }),
     expect.objectContaining({ jobId: "case-recorded-activity-" + activityId }),
@@ -305,6 +335,7 @@ it("keeps the batch path for activities without recording IDs", async () => {
     ],
   });
   expect(mocks.runAgent).toHaveBeenCalledTimes(1);
+  expect(mocks.runAgent.mock.calls[0][0].failOnGenerationError).toBe(false);
   expect(mocks.claim).not.toHaveBeenCalled();
   expect(mocks.add.mock.calls[0][2]).not.toHaveProperty("removeOnComplete");
 });
@@ -363,12 +394,26 @@ it("recovers an abandoned preflight lease and fences the old worker", async () =
   expect(row.caseDispatchLeaseUntil).toBeInstanceOf(Date);
   await createActivities({ ...request, messages: [] });
   expect(mocks.add).toHaveBeenCalledTimes(1);
-  row.caseDispatchLeaseUntil = new Date(0);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(row.caseDispatchLeaseUntil!.getTime() + 1);
   await createActivities({ ...request, messages: [] });
   expect(mocks.add).toHaveBeenCalledTimes(2);
-  await processCase(payload);
+  let finish!: (allowed: boolean) => void;
+  mocks.credits.mockImplementationOnce(
+    () =>
+      new Promise<boolean>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const replacement = processCase(payload);
+  await vi.waitFor(() => expect(mocks.credits).toHaveBeenCalledTimes(2));
+  const replacementLease = row.caseDispatchLeaseUntil;
   release(true);
   expect((await oldWorker).success).toBe(false);
+  expect(row.caseDispatchLeaseUntil).toEqual(replacementLease);
+  expect(mocks.conversation).not.toHaveBeenCalled();
+  finish(true);
+  expect((await replacement).success).toBe(true);
   expect(mocks.conversation).toHaveBeenCalledTimes(1);
   expect(mocks.runAgent).toHaveBeenCalledTimes(1);
   expect(row.caseDispatchPending).toBe(false);
@@ -387,6 +432,7 @@ it("retains failed work without repeating possible external actions", async () =
   const [row] = stored.values();
   expect(row.caseDispatchPending).toBe(true);
   expect(row.caseEffectsStartedAt).toBeInstanceOf(Date);
+  expect(mocks.runAgent.mock.calls[0][0].failOnGenerationError).toBe(true);
   await createActivities({ ...request, messages: [] });
   await processCase(mocks.add.mock.calls[0][1]);
   expect(mocks.triggerWebhookDelivery).toHaveBeenCalledTimes(2);
@@ -409,10 +455,112 @@ it("cancels a leased recording during preflight when automatic processing is dis
   const worker = processCase(payload);
   await vi.waitFor(() => expect(mocks.credits).toHaveBeenCalledOnce());
   mocks.autoActivityRead = false;
-  await createActivities({ ...request, messages: [] });
+  // No later scan runs after an opt-out.
   release(true);
   expect((await worker).success).toBe(false);
   expect(stored.get(payload.activityId)?.caseDispatchPending).toBe(false);
   expect(mocks.conversation).not.toHaveBeenCalled();
   expect(mocks.runAgent).not.toHaveBeenCalled();
+});
+
+it("rejects queued recordings after opt-out without provisioning a token", async () => {
+  mocks.add.mockResolvedValue({ id: "queued" });
+  await createActivities(request);
+  const payload = mocks.add.mock.calls[0][1];
+  mocks.autoActivityRead = false;
+  await processCase(payload);
+  expect(stored.get(payload.activityId)?.caseDispatchPending).toBe(false);
+  expect(mocks.token).not.toHaveBeenCalled();
+  expect(mocks.runAgent).not.toHaveBeenCalled();
+});
+
+it("retries failed conversation and owner lookups before the first write", async () => {
+  mocks.lookup
+    .mockRejectedValueOnce(new Error("lookup failed"))
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(null);
+  mocks.owner.mockRejectedValueOnce(new Error("owner lookup failed"));
+  await createActivities(request);
+  const [row] = stored.values();
+  for (let i = 0; i < 2; i++) {
+    expect(row.caseEffectsStartedAt).toBeNull();
+    expect(row.caseDispatchPending).toBe(true);
+    expect(mocks.runAgent).not.toHaveBeenCalled();
+    await createActivities({ ...request, messages: [] });
+  }
+  expect(mocks.insertConversation).toHaveBeenCalledTimes(1);
+  expect(mocks.runAgent).toHaveBeenCalledTimes(1);
+  expect(row.caseDispatchPending).toBe(false);
+});
+
+it.each([1, 3])(
+  "preserves success after %i cleanup errors and never repeats agent actions",
+  async (failures) => {
+    mocks.add.mockResolvedValue({ id: "queued" });
+    await createActivities(request);
+    const payload = mocks.add.mock.calls[0][1];
+    const update = mocks.claim.getMockImplementation()!;
+    let attempts = 0;
+    mocks.claim.mockImplementation(async (args) => {
+      if (
+        args.data.caseDispatchPending === false &&
+        args.where.caseDispatchLeaseUntil instanceof Date &&
+        ++attempts <= failures
+      )
+        throw new Error("write failed");
+      return update(args);
+    });
+    expect((await processCase(payload)).success).toBe(true);
+    expect(attempts).toBe(Math.min(failures + 1, 3));
+    expect(stored.get(payload.activityId)?.caseDispatchPending).toBe(
+      failures === 3,
+    );
+    await processCase(payload);
+    expect(mocks.runAgent).toHaveBeenCalledTimes(1);
+  },
+);
+
+const state: Message = {
+  type: "state",
+  data: { lastSyncTime: "2026-01-01T00:00:00Z" },
+};
+const sync = (messages: Message[], saveState: ReturnType<typeof vi.fn>) =>
+  handleMessageResponse(
+    messages,
+    { slug: "fathom", id: "fathom" } as IntegrationDefinitionV2,
+    "workspace",
+    "user",
+    request.integrationAccountId,
+    { createActivities, saveState },
+    IntegrationEventType.SYNC,
+  );
+
+it.each(["webhook", "queue"])(
+  "saves the checkpoint after durable %s dispatch failure and drains on an empty read",
+  async (destination) => {
+    const saveState = vi.fn();
+    const mock =
+      destination === "webhook" ? mocks.triggerWebhookDelivery : mocks.add;
+    mock.mockRejectedValueOnce(new Error("delivery failed"));
+    await expect(sync([...request.messages, state], saveState)).rejects.toThrow(
+      "delivery failed",
+    );
+    expect(saveState).toHaveBeenCalledWith({
+      integrationAccountId: request.integrationAccountId,
+      messages: [state],
+    });
+    await sync([], saveState);
+    expect(saveState).toHaveBeenCalledTimes(1);
+    expect(mock).toHaveBeenCalledTimes(2);
+    expect(mocks.runAgent).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("does not advance a checkpoint after a failed recording insert", async () => {
+  const saveState = vi.fn();
+  mocks.createMany.mockRejectedValueOnce(new Error("insert failed"));
+  await expect(sync([...request.messages, state], saveState)).rejects.toThrow(
+    "insert failed",
+  );
+  expect(saveState).not.toHaveBeenCalled();
 });

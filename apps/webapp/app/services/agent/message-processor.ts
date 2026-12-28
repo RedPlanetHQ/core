@@ -29,6 +29,7 @@ interface ProcessInboundMessageParams {
   conversationId?: string;
   /** If true, the userMessage won't be saved to conversation history (still used as AI context) */
   skipUserMessage?: boolean;
+  failOnGenerationError?: boolean;
   /** Override message type (e.g. System for reminders). Defaults to User. */
   messageUserType?: UserTypeEnum;
   /** Trigger context — enables think tool for non-user triggers */
@@ -148,6 +149,7 @@ export async function processInboundMessage({
   userMessage,
   conversationId: existingConversationId,
   skipUserMessage,
+  failOnGenerationError,
   messageUserType,
   triggerContext,
   onMessage,
@@ -188,6 +190,7 @@ export async function processInboundMessage({
       },
       source: channel,
       skipUserMessage,
+      failOnGenerationError,
       messageUserType,
       triggerContext,
       onMessage,

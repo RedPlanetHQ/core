@@ -4,7 +4,8 @@
  * One background job for every non-user trigger that flows through the
  * decision pipeline. Dispatch is by the `type` discriminator on the payload:
  *
- *   type: "activity"       → integration webhook activities
+ *   type: "activity"          → integration webhook batches
+ *   type: "recorded_activity" → one recording with a durable claim
  *   type: "memory_ingest"  → Mac session compact summaries
  *
  * Each branch builds its own Trigger object and hands the same downstream
@@ -71,6 +72,7 @@ export interface MemoryIngestData {
 
 export type CasePayload =
   | ({ type: "activity" } & ActivityCaseData)
+  | ({ type: "recorded_activity"; activityId: string } & ActivityCaseData)
   | ({ type: "memory_ingest" } & MemoryIngestData);
 
 // Legacy alias so existing callers / typing keep working without churn.
@@ -83,7 +85,7 @@ export type ActivityCasePayload = ActivityCaseData;
 export async function processCase(
   payload: CasePayload,
 ): Promise<{ success: boolean; error?: string }> {
-  if (payload.type === "activity") {
+  if (payload.type === "activity" || payload.type === "recorded_activity") {
     return runActivityCase(payload);
   }
   if (payload.type === "memory_ingest") {
@@ -119,9 +121,34 @@ async function runRecordedCase(
     deleted: null,
     caseDispatchPending: true,
   };
+  // The queue payload can predate a disconnect or an Auto-Read opt-out.
+  // Check the live account in the same statement as each transition.
+  const enabledAccount = {
+    workspaceId: input.userData.workspaceId,
+    integratedById: input.userData.userId,
+    deleted: null,
+    isActive: true,
+    settings: { path: ["autoActivityRead"], equals: true },
+  };
+  const cancelIfDisabled = () =>
+    prisma.activity.updateMany({
+      where: {
+        ...scope,
+        caseEffectsStartedAt: null,
+        integrationAccount: {
+          is: {
+            integratedById: input.userData.userId,
+            workspaceId: input.userData.workspaceId,
+          },
+          isNot: enabledAccount,
+        },
+      },
+      data: { caseDispatchPending: false, caseDispatchLeaseUntil: null },
+    });
   const claim = await prisma.activity.updateMany({
     where: {
       ...scope,
+      integrationAccount: { is: enabledAccount },
       caseEffectsStartedAt: null,
       OR: [
         { caseDispatchLeaseUntil: null },
@@ -130,28 +157,41 @@ async function runRecordedCase(
     },
     data: { caseDispatchLeaseUntil: leaseUntil },
   });
-  if (!claim.count) return { success: true };
+  if (!claim.count) {
+    await cancelIfDisabled();
+    return { success: true };
+  }
 
   let completed = false;
   try {
-    const result = await runCASEPipeline(input, async () => {
-      const started = await prisma.activity.updateMany({
-        where: {
-          ...scope,
-          caseDispatchLeaseUntil: { equals: leaseUntil, gt: new Date() },
-          caseEffectsStartedAt: null,
-        },
-        data: { caseEffectsStartedAt: new Date() },
-      });
-      if (!started.count)
-        throw new Error("Recorded CASE claim expired or was cancelled");
-    });
+    const executorTools = await activityExecutor(
+      input.userData.userId,
+      input.userData.workspaceId,
+    );
+    const result = await runCASEPipeline(
+      { ...input, executorTools },
+      async () => {
+        const started = await prisma.activity.updateMany({
+          where: {
+            ...scope,
+            integrationAccount: { is: enabledAccount },
+            caseDispatchLeaseUntil: { equals: leaseUntil, gt: new Date() },
+            caseEffectsStartedAt: null,
+          },
+          data: { caseEffectsStartedAt: new Date() },
+        });
+        if (!started.count) {
+          await cancelIfDisabled();
+          throw new Error("Recorded CASE claim expired or was cancelled");
+        }
+      },
+    );
     completed = result.success;
     return result;
   } finally {
     // Release only our lease. Preflight failures can retry immediately. If
     // effects may have started, retain the marker for manual reconciliation.
-    await prisma.activity.updateMany({
+    const release = {
       where: { ...scope, caseDispatchLeaseUntil: leaseUntil },
       data: {
         caseDispatchLeaseUntil: null,
@@ -160,8 +200,37 @@ async function runRecordedCase(
           caseEffectsStartedAt: null,
         }),
       },
-    });
+    };
+    // A lost acknowledgement is safe to retry with the same lease. Keep the
+    // pipeline outcome even if the database stays unavailable.
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await prisma.activity.updateMany(release);
+        break;
+      } catch (error) {
+        if (attempt === 3) {
+          logger.error("Recorded CASE lease cleanup failed", {
+            activityId,
+            completed,
+            error,
+          });
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 100 * attempt));
+        }
+      }
+    }
   }
+}
+
+async function activityExecutor(userId: string, workspaceId: string) {
+  const { token } = await getOrCreatePersonalAccessToken({
+    name: "case-internal",
+    userId,
+    workspaceId,
+    returnDecrypted: true,
+  });
+  const client = new CoreClient({ baseUrl: env.APP_ORIGIN, token: token! });
+  return new HttpOrchestratorTools(client);
 }
 
 async function runActivityCase(
@@ -208,16 +277,6 @@ async function runActivityCase(
       getWorkspacePersona(workspaceId),
     ]);
 
-    const { token } = await getOrCreatePersonalAccessToken({
-      name: "case-internal",
-      userId,
-      workspaceId,
-      returnDecrypted: true,
-    });
-
-    const client = new CoreClient({ baseUrl: env.APP_ORIGIN, token: token! });
-    const executorTools = new HttpOrchestratorTools(client);
-
     const input: CASEPipelineInput = {
       trigger,
       context,
@@ -226,11 +285,13 @@ async function runActivityCase(
       reminderText: activitiesText,
       reminderId: integrationAccountId,
       timezone: timezone ?? "UTC",
-      executorTools,
     };
     const result = payload.activityId
       ? await runRecordedCase(input, payload.activityId, integrationAccountId)
-      : await runCASEPipeline(input);
+      : await runCASEPipeline({
+          ...input,
+          executorTools: await activityExecutor(userId, workspaceId),
+        });
 
     if (!result.success) {
       logger.error(

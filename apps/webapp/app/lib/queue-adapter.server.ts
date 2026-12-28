@@ -440,9 +440,12 @@ export async function enqueueCase(
   let dedupKey: string;
   let throttleMs = 0;
 
-  if (payload.type === "activity") {
-    if (options?.activityId) {
-      payload = { ...payload, activityId: options.activityId };
+  if (payload.type === "activity" || payload.type === "recorded_activity") {
+    const activityId = options?.activityId ?? payload.activityId;
+    // Older workers reject unknown types. They must never run a recording
+    // as an ordinary batch without claiming its durable dispatch state.
+    if (activityId) {
+      payload = { ...payload, type: "recorded_activity", activityId };
     }
     dedupKey = payload.activityId
       ? `recorded-activity-${payload.activityId}`
@@ -465,11 +468,10 @@ export async function enqueueCase(
     attempts: 1,
     // The activity row owns replay protection. A job that finishes before
     // claiming it must release the ID so the next scan can try again.
-    ...(payload.type === "activity" &&
-      payload.activityId && {
-        removeOnComplete: true,
-        removeOnFail: true,
-      }),
+    ...(payload.type === "recorded_activity" && {
+      removeOnComplete: true,
+      removeOnFail: true,
+    }),
     ...(throttleMs > 0 && { delay: throttleMs }),
   });
   return { id: job.id };

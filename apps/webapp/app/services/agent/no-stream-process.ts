@@ -76,6 +76,8 @@ interface NoStreamProcessBody {
   channelMetadata?: Record<string, string>;
   /** If true, the user message won't be saved to conversation history (still used as AI context) */
   skipUserMessage?: boolean;
+  /** Recorded jobs need the failure even after a fallback is persisted. */
+  failOnGenerationError?: boolean;
   /** Optional executor tools — uses HttpOrchestratorTools for trigger/job contexts */
   executorTools?: OrchestratorTools;
   /** When set, adds add_comment tool for daily scratchpad responses */
@@ -392,6 +394,7 @@ export async function noStreamProcess(
       });
     }
     await updateConversationStatus(body.id, "failed");
+    if (body.failOnGenerationError) throw error;
 
     return {
       id: fallbackMessageId,
