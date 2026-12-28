@@ -435,13 +435,21 @@ const MEMORY_INGEST_THROTTLE_MS = 10 * 60_000; // 10 minutes
 
 export async function enqueueCase(
   payload: CasePayload,
+  options?: { activityId: string },
 ): Promise<{ id?: string }> {
   let dedupKey: string;
   let throttleMs = 0;
 
-  if (payload.type === "activity") {
-    // No throttle — Date.now() suffix makes every enqueue unique.
-    dedupKey = `activity-${payload.integrationAccountId}-${Date.now()}`;
+  if (payload.type === "activity" || payload.type === "recorded_activity") {
+    const activityId = options?.activityId ?? payload.activityId;
+    // Older workers reject unknown types. They must never run a recording
+    // as an ordinary batch without claiming its durable dispatch state.
+    if (activityId) {
+      payload = { ...payload, type: "recorded_activity", activityId };
+    }
+    dedupKey = payload.activityId
+      ? `recorded-activity-${payload.activityId}`
+      : `activity-${payload.integrationAccountId}-${Date.now()}`;
   } else {
     // Bucketed dedup keyed on documentId: every event for the same compact
     // Document inside the same 10-minute window collapses to one job.
@@ -458,6 +466,12 @@ export async function enqueueCase(
   const job = await caseQueue.add("case", payload, {
     jobId: `case-${dedupKey}`,
     attempts: 1,
+    // The activity row owns replay protection. A job that finishes before
+    // claiming it must release the ID so the next scan can try again.
+    ...(payload.type === "recorded_activity" && {
+      removeOnComplete: true,
+      removeOnFail: true,
+    }),
     ...(throttleMs > 0 && { delay: throttleMs }),
   });
   return { id: job.id };

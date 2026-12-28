@@ -4,7 +4,8 @@
  * One background job for every non-user trigger that flows through the
  * decision pipeline. Dispatch is by the `type` discriminator on the payload:
  *
- *   type: "activity"       → integration webhook activities
+ *   type: "activity"          → integration webhook batches
+ *   type: "recorded_activity" → one recording with a durable claim
  *   type: "memory_ingest"  → Mac session compact summaries
  *
  * Each branch builds its own Trigger object and hands the same downstream
@@ -17,6 +18,7 @@ import { env } from "~/env.server";
 import { buildDecisionContext } from "~/services/agent/context/decision-context";
 import {
   runCASEPipeline,
+  type CASEPipelineInput,
   type CASEPipelineResult,
 } from "~/services/agent/decision-agent-pipeline";
 import { getWorkspacePersona } from "~/models/workspace.server";
@@ -36,6 +38,8 @@ import type { MessageChannel } from "~/services/agent/types";
 // ---------------------------------------------------------------------------
 
 export interface ActivityCaseData {
+  /** Set for a single recorded activity with durable dispatch state. */
+  activityId?: string;
   integrationAccountId: string;
   accountId: string; // human-readable identifier (e.g. email, username)
   workspaceId: string;
@@ -68,6 +72,7 @@ export interface MemoryIngestData {
 
 export type CasePayload =
   | ({ type: "activity" } & ActivityCaseData)
+  | ({ type: "recorded_activity"; activityId: string } & ActivityCaseData)
   | ({ type: "memory_ingest" } & MemoryIngestData);
 
 // Legacy alias so existing callers / typing keep working without churn.
@@ -80,7 +85,7 @@ export type ActivityCasePayload = ActivityCaseData;
 export async function processCase(
   payload: CasePayload,
 ): Promise<{ success: boolean; error?: string }> {
-  if (payload.type === "activity") {
+  if (payload.type === "activity" || payload.type === "recorded_activity") {
     return runActivityCase(payload);
   }
   if (payload.type === "memory_ingest") {
@@ -97,6 +102,136 @@ export async function processCase(
 // ---------------------------------------------------------------------------
 // Internal: integration webhook → CASE
 // ---------------------------------------------------------------------------
+
+// Only preflight is leased. After the first possible conversation write,
+// replay could repeat an agent action, even if the worker reports failure.
+const CASE_PREFLIGHT_LEASE_MS = 5 * 60_000;
+
+async function runRecordedCase(
+  input: CASEPipelineInput,
+  activityId: string,
+  integrationAccountId: string,
+): Promise<CASEPipelineResult> {
+  const now = new Date();
+  const leaseUntil = new Date(now.getTime() + CASE_PREFLIGHT_LEASE_MS);
+  const scope = {
+    id: activityId,
+    integrationAccountId,
+    workspaceId: input.userData.workspaceId,
+    deleted: null,
+    caseDispatchPending: true,
+  };
+  // The queue payload can predate a disconnect or an Auto-Read opt-out.
+  // Check the live account in the same statement as each transition.
+  const enabledAccount = {
+    workspaceId: input.userData.workspaceId,
+    integratedById: input.userData.userId,
+    deleted: null,
+    isActive: true,
+    settings: { path: ["autoActivityRead"], equals: true },
+  };
+  const cancelIfDisabled = () =>
+    prisma.activity.updateMany({
+      where: {
+        ...scope,
+        caseEffectsStartedAt: null,
+        integrationAccount: {
+          is: {
+            integratedById: input.userData.userId,
+            workspaceId: input.userData.workspaceId,
+          },
+          isNot: enabledAccount,
+        },
+      },
+      data: { caseDispatchPending: false, caseDispatchLeaseUntil: null },
+    });
+  const claim = await prisma.activity.updateMany({
+    where: {
+      ...scope,
+      integrationAccount: { is: enabledAccount },
+      caseEffectsStartedAt: null,
+      OR: [
+        { caseDispatchLeaseUntil: null },
+        { caseDispatchLeaseUntil: { lte: now } },
+      ],
+    },
+    data: { caseDispatchLeaseUntil: leaseUntil },
+  });
+  if (!claim.count) {
+    await cancelIfDisabled();
+    return { success: true };
+  }
+
+  let completed = false;
+  try {
+    const executorTools = await activityExecutor(
+      input.userData.userId,
+      input.userData.workspaceId,
+    );
+    const result = await runCASEPipeline(
+      { ...input, executorTools },
+      async () => {
+        const started = await prisma.activity.updateMany({
+          where: {
+            ...scope,
+            integrationAccount: { is: enabledAccount },
+            caseDispatchLeaseUntil: { equals: leaseUntil, gt: new Date() },
+            caseEffectsStartedAt: null,
+          },
+          data: { caseEffectsStartedAt: new Date() },
+        });
+        if (!started.count) {
+          await cancelIfDisabled();
+          throw new Error("Recorded CASE claim expired or was cancelled");
+        }
+      },
+    );
+    completed = result.success;
+    return result;
+  } finally {
+    // Release only our lease. Preflight failures can retry immediately. If
+    // effects may have started, retain the marker for manual reconciliation.
+    const release = {
+      where: { ...scope, caseDispatchLeaseUntil: leaseUntil },
+      data: {
+        caseDispatchLeaseUntil: null,
+        ...(completed && {
+          caseDispatchPending: false,
+          caseEffectsStartedAt: null,
+        }),
+      },
+    };
+    // A lost acknowledgement is safe to retry with the same lease. Keep the
+    // pipeline outcome even if the database stays unavailable.
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await prisma.activity.updateMany(release);
+        break;
+      } catch (error) {
+        if (attempt === 3) {
+          logger.error("Recorded CASE lease cleanup failed", {
+            activityId,
+            completed,
+            error,
+          });
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 100 * attempt));
+        }
+      }
+    }
+  }
+}
+
+async function activityExecutor(userId: string, workspaceId: string) {
+  const { token } = await getOrCreatePersonalAccessToken({
+    name: "case-internal",
+    userId,
+    workspaceId,
+    returnDecrypted: true,
+  });
+  const client = new CoreClient({ baseUrl: env.APP_ORIGIN, token: token! });
+  return new HttpOrchestratorTools(client);
+}
 
 async function runActivityCase(
   payload: ActivityCaseData,
@@ -142,17 +277,7 @@ async function runActivityCase(
       getWorkspacePersona(workspaceId),
     ]);
 
-    const { token } = await getOrCreatePersonalAccessToken({
-      name: "case-internal",
-      userId,
-      workspaceId,
-      returnDecrypted: true,
-    });
-
-    const client = new CoreClient({ baseUrl: env.APP_ORIGIN, token: token! });
-    const executorTools = new HttpOrchestratorTools(client);
-
-    const result: CASEPipelineResult = await runCASEPipeline({
+    const input: CASEPipelineInput = {
       trigger,
       context,
       userPersona: userPersona?.content,
@@ -160,17 +285,29 @@ async function runActivityCase(
       reminderText: activitiesText,
       reminderId: integrationAccountId,
       timezone: timezone ?? "UTC",
-      executorTools,
-    });
+    };
+    const result = payload.activityId
+      ? await runRecordedCase(input, payload.activityId, integrationAccountId)
+      : await runCASEPipeline({
+          ...input,
+          executorTools: await activityExecutor(userId, workspaceId),
+        });
 
     if (!result.success) {
-      logger.error(`[case/activity] Pipeline failed for ${integrationAccountId}`, {
-        error: result.error,
-      });
+      logger.error(
+        `[case/activity] Pipeline failed for ${integrationAccountId}`,
+        {
+          activityId: payload.activityId,
+          error: result.error,
+        },
+      );
     }
     return { success: result.success, error: result.error };
   } catch (error) {
-    logger.error(`[case/activity] Failed for ${integrationAccountId}`, { error });
+    logger.error(`[case/activity] Failed for ${integrationAccountId}`, {
+      activityId: payload.activityId,
+      error,
+    });
     return {
       success: false,
       error: error instanceof Error ? error.message : "Unknown error",

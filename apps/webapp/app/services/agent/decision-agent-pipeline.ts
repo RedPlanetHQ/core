@@ -78,6 +78,7 @@ export interface CASEPipelineResult {
  */
 export async function runCASEPipeline(
   input: CASEPipelineInput,
+  beforeEffects?: () => Promise<void>,
 ): Promise<CASEPipelineResult> {
   const {
     trigger,
@@ -151,6 +152,7 @@ export async function runCASEPipeline(
           userType: UserTypeEnum.System,
           ...(pipelineAgentId ? { agentId: pipelineAgentId } : {}),
         },
+        beforeEffects,
       );
       conversationId = convResult.conversationId;
     } else {
@@ -163,6 +165,7 @@ export async function runCASEPipeline(
         entityId,
         conversationSource,
         entityText,
+        beforeEffects,
       );
     }
 
@@ -188,6 +191,7 @@ export async function runCASEPipeline(
       userMessage: `[Trigger fired] ${entityText}`,
       conversationId,
       skipUserMessage: true,
+      failOnGenerationError: Boolean(beforeEffects),
       messageUserType: UserTypeEnum.System,
       triggerContext: {
         trigger,

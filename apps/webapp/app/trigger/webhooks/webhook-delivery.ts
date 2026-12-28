@@ -1,4 +1,4 @@
-import { queue, task } from "@trigger.dev/sdk";
+import { idempotencyKeys, queue, task } from "@trigger.dev/sdk";
 import { logger } from "~/services/logger.service";
 import { WebhookDeliveryStatus } from "@core/database";
 import {
@@ -201,14 +201,23 @@ export const webhookDeliveryTask = task({
 export async function triggerWebhookDelivery(
   activityId: string,
   workspaceId: string,
+  options?: { idempotencyKey: string },
 ) {
   try {
-    await webhookDeliveryTask.trigger({
-      activityId,
-      workspaceId,
-    });
+    const triggerOptions = options
+      ? {
+          idempotencyKey: await idempotencyKeys.create(options.idempotencyKey, {
+            scope: "global",
+          }),
+        }
+      : undefined;
+    await webhookDeliveryTask.trigger(
+      { activityId, workspaceId },
+      triggerOptions,
+    );
     logger.debug(`Triggered webhook delivery for activity ${activityId}`);
   } catch (error: any) {
+    if (options?.idempotencyKey) throw error;
     logger.error(
       `Failed to trigger webhook delivery for activity ${activityId}:`,
       error,
