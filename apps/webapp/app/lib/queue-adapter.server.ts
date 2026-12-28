@@ -441,8 +441,11 @@ export async function enqueueCase(
   let throttleMs = 0;
 
   if (payload.type === "activity") {
-    dedupKey = options?.activityId
-      ? `recorded-activity-${options.activityId}`
+    if (options?.activityId) {
+      payload = { ...payload, activityId: options.activityId };
+    }
+    dedupKey = payload.activityId
+      ? `recorded-activity-${payload.activityId}`
       : `activity-${payload.integrationAccountId}-${Date.now()}`;
   } else {
     // Bucketed dedup keyed on documentId: every event for the same compact
@@ -460,6 +463,12 @@ export async function enqueueCase(
   const job = await caseQueue.add("case", payload, {
     jobId: `case-${dedupKey}`,
     attempts: 1,
+    // The activity row owns replay protection. A job that finishes before
+    // claiming it must release the ID so the next scan can try again.
+    ...(payload.type === "activity" && payload.activityId && {
+      removeOnComplete: true,
+      removeOnFail: true,
+    }),
     ...(throttleMs > 0 && { delay: throttleMs }),
   });
   return { id: job.id };

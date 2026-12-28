@@ -36,6 +36,8 @@ import type { MessageChannel } from "~/services/agent/types";
 // ---------------------------------------------------------------------------
 
 export interface ActivityCaseData {
+  /** Set for a single recorded activity with durable dispatch state. */
+  activityId?: string;
   integrationAccountId: string;
   accountId: string; // human-readable identifier (e.g. email, username)
   workspaceId: string;
@@ -151,6 +153,22 @@ async function runActivityCase(
 
     const client = new CoreClient({ baseUrl: env.APP_ORIGIN, token: token! });
     const executorTools = new HttpOrchestratorTools(client);
+
+    if (payload.activityId) {
+      // Claim immediately before starting the pipeline. Concurrent workers
+      // and delayed redeliveries must not run it twice for one recording.
+      const { count } = await prisma.activity.updateMany({
+        where: {
+          id: payload.activityId,
+          integrationAccountId,
+          workspaceId,
+          deleted: null,
+          caseDispatchPending: true,
+        },
+        data: { caseDispatchPending: false },
+      });
+      if (count === 0) return { success: true };
+    }
 
     const result: CASEPipelineResult = await runCASEPipeline({
       trigger,
