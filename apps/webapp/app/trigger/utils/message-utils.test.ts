@@ -9,7 +9,10 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
   claim: vi.fn(),
   add: vi.fn(),
-  runPipeline: vi.fn(),
+  runAgent: vi.fn(),
+  credits: vi.fn(),
+  autoActivityRead: true,
+  conversation: vi.fn(),
   env: { TRIGGER_SECRET_KEY: "configured" as string | undefined },
   triggerWebhookDelivery: vi.fn(),
 }));
@@ -28,7 +31,7 @@ vi.mock("~/db.server", () => ({
         accountId: "fathom-account",
         workspaceId: "workspace",
         integratedById: "user",
-        settings: { autoActivityRead: true },
+        settings: { autoActivityRead: mocks.autoActivityRead },
         integrationDefinition: { slug: "fathom" },
       })),
     },
@@ -41,6 +44,7 @@ vi.mock("~/env.server", () => ({ env: mocks.env }));
 vi.mock("~/bullmq/queues", () => ({ caseQueue: { add: mocks.add } }));
 vi.mock("~/services/agent/context/decision-context", () => ({
   buildDecisionContext: async () => ({}),
+  getOrCreateAsyncConversation: mocks.conversation,
 }));
 vi.mock("~/models/workspace.server", () => ({
   getWorkspacePersona: async () => null,
@@ -52,10 +56,24 @@ vi.mock("@redplanethq/sdk", () => ({ CoreClient: class {} }));
 vi.mock("~/services/agent/orchestrator-tools.http", () => ({
   HttpOrchestratorTools: class {},
 }));
-vi.mock("~/services/agent/decision-agent-pipeline", () => ({
-  runCASEPipeline: mocks.runPipeline,
+vi.mock("~/services/agent/message-processor", () => ({
+  processInboundMessage: mocks.runAgent,
 }));
-vi.mock("~/services/logger.service", () => ({ logger: { error: vi.fn() } }));
+vi.mock("~/services/byok.server", () => ({
+  isWorkspaceBYOK: async () => false,
+}));
+vi.mock("~/trigger/utils/utils", () => ({ hasCredits: mocks.credits }));
+vi.mock("~/services/conversation.server", () => ({
+  createConversation: vi.fn(),
+}));
+vi.mock("~/services/channel.server", () => ({
+  getWorkspaceChannelContext: async () => ({
+    resolveChannel: () => ({ channelType: "email" }),
+  }),
+}));
+vi.mock("~/services/logger.service", () => ({
+  logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() },
+}));
 vi.mock("../webhooks/webhook-delivery", () => ({
   triggerWebhookDelivery: mocks.triggerWebhookDelivery,
 }));
@@ -71,6 +89,8 @@ interface ActivityRow {
   text: string;
   webhookDispatchPending: boolean;
   caseDispatchPending: boolean;
+  caseDispatchLeaseUntil: Date | null;
+  caseEffectsStartedAt: Date | null;
 }
 
 const stored = new Map<string, ActivityRow>();
@@ -79,7 +99,10 @@ beforeEach(() => {
   vi.resetAllMocks();
   stored.clear();
   mocks.env.TRIGGER_SECRET_KEY = "configured";
-  mocks.runPipeline.mockResolvedValue({ success: true });
+  mocks.autoActivityRead = true;
+  mocks.credits.mockResolvedValue(true);
+  mocks.conversation.mockResolvedValue("conversation");
+  mocks.runAgent.mockResolvedValue({ responseText: "done" });
   mocks.add.mockImplementation(async (_name, payload, { jobId }) => {
     await processCase(payload);
     return { id: jobId };
@@ -90,7 +113,17 @@ beforeEach(() => {
       !row ||
       row.workspaceId !== where.workspaceId ||
       row.integrationAccountId !== where.integrationAccountId ||
-      row.caseDispatchPending !== where.caseDispatchPending
+      row.caseDispatchPending !== where.caseDispatchPending ||
+      (where.caseEffectsStartedAt === null &&
+        row.caseEffectsStartedAt !== null) ||
+      (where.OR &&
+        row.caseDispatchLeaseUntil &&
+        row.caseDispatchLeaseUntil > where.OR[1].caseDispatchLeaseUntil.lte) ||
+      (where.caseDispatchLeaseUntil instanceof Date &&
+        row.caseDispatchLeaseUntil !== where.caseDispatchLeaseUntil) ||
+      (where.caseDispatchLeaseUntil?.equals &&
+        (row.caseDispatchLeaseUntil !== where.caseDispatchLeaseUntil.equals ||
+          row.caseDispatchLeaseUntil! <= where.caseDispatchLeaseUntil.gt))
     ) {
       return { count: 0 };
     }
@@ -101,7 +134,11 @@ beforeEach(() => {
     async ({ data: [row], skipDuplicates }) => {
       expect(skipDuplicates).toBe(true);
       if (stored.has(row.id)) return { count: 0 };
-      stored.set(row.id, { ...row });
+      stored.set(row.id, {
+        ...row,
+        caseDispatchLeaseUntil: null,
+        caseEffectsStartedAt: null,
+      });
       return { count: 1 };
     },
   );
@@ -187,7 +224,7 @@ it("dispatches an earlier insert after a different activity failed to save", asy
 it("retries pending CASE work when the next scan has no new messages", async () => {
   mocks.add.mockRejectedValueOnce(new Error("queue unavailable"));
   await expect(createActivities(request)).rejects.toThrow("queue unavailable");
-  expect(mocks.runPipeline).not.toHaveBeenCalled();
+  expect(mocks.runAgent).not.toHaveBeenCalled();
   expect(mocks.triggerWebhookDelivery).toHaveBeenCalledTimes(1);
 
   expect(await createActivities({ ...request, messages: [] })).toEqual([]);
@@ -203,7 +240,7 @@ it("runs CASE and later activities even if the first webhook fails", async () =>
   const batch = { ...request, messages: [meeting("123"), meeting("456")] };
   await expect(createActivities(batch)).rejects.toThrow("trigger down");
   expect(mocks.triggerWebhookDelivery).toHaveBeenCalledTimes(2);
-  expect(mocks.runPipeline).toHaveBeenCalledTimes(2);
+  expect(mocks.runAgent).toHaveBeenCalledTimes(2);
   expect([...stored.values()].map((row) => row.webhookDispatchPending)).toEqual(
     [true, false],
   );
@@ -222,11 +259,11 @@ it("claims a recording only once across concurrent and post-pruning jobs", async
   const payload = mocks.add.mock.calls[0][1];
   expect(stored.get(payload.activityId)?.caseDispatchPending).toBe(true);
   await Promise.all([processCase(payload), processCase(payload)]);
-  expect(mocks.runPipeline).toHaveBeenCalledTimes(1);
+  expect(mocks.runAgent).toHaveBeenCalledTimes(1);
   // A stale scan can submit the same payload after the BullMQ job ID expires.
   await processCase(payload);
   await createActivities(request);
-  expect(mocks.runPipeline).toHaveBeenCalledTimes(1);
+  expect(mocks.runAgent).toHaveBeenCalledTimes(1);
   expect(mocks.add).toHaveBeenCalledTimes(1);
 });
 
@@ -236,9 +273,9 @@ it("retries failed claims and scopes them to the activity's account and workspac
   const payload = mocks.add.mock.calls[0][1];
   await processCase({ ...payload, workspaceId: "other-workspace" });
   await processCase({ ...payload, integrationAccountId: "other-account" });
-  expect(mocks.runPipeline).not.toHaveBeenCalled();
+  expect(mocks.runAgent).not.toHaveBeenCalled();
   await createActivities({ ...request, messages: [] });
-  expect(mocks.runPipeline).toHaveBeenCalledTimes(1);
+  expect(mocks.runAgent).toHaveBeenCalledTimes(1);
 });
 
 it("keeps earlier webhook work pending while Trigger is unconfigured", async () => {
@@ -250,12 +287,12 @@ it("keeps earlier webhook work pending while Trigger is unconfigured", async () 
   expect([...stored.values()].map((row) => row.webhookDispatchPending)).toEqual(
     [true, false],
   );
-  expect(mocks.runPipeline).toHaveBeenCalledTimes(2);
+  expect(mocks.runAgent).toHaveBeenCalledTimes(2);
 
   mocks.env.TRIGGER_SECRET_KEY = "restored";
   await createActivities({ ...request, messages: [] });
   expect(mocks.triggerWebhookDelivery).toHaveBeenCalledTimes(2);
-  expect(mocks.runPipeline).toHaveBeenCalledTimes(2);
+  expect(mocks.runAgent).toHaveBeenCalledTimes(2);
 });
 
 it("keeps the batch path for activities without recording IDs", async () => {
@@ -267,7 +304,7 @@ it("keeps the batch path for activities without recording IDs", async () => {
       { ...activity, data: { ...activity.data, sourceActivityId: undefined } },
     ],
   });
-  expect(mocks.runPipeline).toHaveBeenCalledTimes(1);
+  expect(mocks.runAgent).toHaveBeenCalledTimes(1);
   expect(mocks.claim).not.toHaveBeenCalled();
   expect(mocks.add.mock.calls[0][2]).not.toHaveProperty("removeOnComplete");
 });
@@ -277,13 +314,105 @@ it("attempts both destinations for later recordings after a CASE enqueue fails",
   const batch = { ...request, messages: [meeting("123"), meeting("456")] };
   await expect(createActivities(batch)).rejects.toThrow("queue unavailable");
   expect(mocks.triggerWebhookDelivery).toHaveBeenCalledTimes(2);
-  expect(mocks.runPipeline).toHaveBeenCalledTimes(1);
+  expect(mocks.runAgent).toHaveBeenCalledTimes(1);
   expect([...stored.values()].map((row) => row.caseDispatchPending)).toEqual([
     true,
     false,
   ]);
 
   await createActivities({ ...request, messages: [] });
-  expect(mocks.runPipeline).toHaveBeenCalledTimes(2);
+  expect(mocks.runAgent).toHaveBeenCalledTimes(2);
   expect(mocks.triggerWebhookDelivery).toHaveBeenCalledTimes(2);
+});
+
+it("retries denied credits and thrown preflight errors before writing a conversation", async () => {
+  mocks.credits
+    .mockResolvedValueOnce(false)
+    .mockRejectedValueOnce(new Error("credit check failed"));
+  await createActivities(request);
+  const [row] = stored.values();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect(row).toMatchObject({
+      caseDispatchPending: true,
+      caseDispatchLeaseUntil: null,
+      caseEffectsStartedAt: null,
+    });
+    expect(mocks.conversation).not.toHaveBeenCalled();
+    await createActivities({ ...request, messages: [] });
+  }
+  expect(mocks.runAgent).toHaveBeenCalledTimes(1);
+  expect(mocks.conversation).toHaveBeenCalledTimes(1);
+  expect(row.caseDispatchPending).toBe(false);
+  expect(mocks.triggerWebhookDelivery).toHaveBeenCalledTimes(1);
+});
+
+it("recovers an abandoned preflight lease and fences the old worker", async () => {
+  mocks.add.mockResolvedValue({ id: "queued" });
+  await createActivities(request);
+  const payload = mocks.add.mock.calls[0][1];
+  const [row] = stored.values();
+  let release!: (allowed: boolean) => void;
+  mocks.credits.mockImplementationOnce(
+    () =>
+      new Promise<boolean>((resolve) => {
+        release = resolve;
+      }),
+  );
+  const oldWorker = processCase(payload);
+  await vi.waitFor(() => expect(mocks.credits).toHaveBeenCalledOnce());
+  expect(row.caseDispatchLeaseUntil).toBeInstanceOf(Date);
+  await createActivities({ ...request, messages: [] });
+  expect(mocks.add).toHaveBeenCalledTimes(1);
+  row.caseDispatchLeaseUntil = new Date(0);
+  await createActivities({ ...request, messages: [] });
+  expect(mocks.add).toHaveBeenCalledTimes(2);
+  await processCase(payload);
+  release(true);
+  expect((await oldWorker).success).toBe(false);
+  expect(mocks.conversation).toHaveBeenCalledTimes(1);
+  expect(mocks.runAgent).toHaveBeenCalledTimes(1);
+  expect(row.caseDispatchPending).toBe(false);
+});
+
+it("retains failed work without repeating possible external actions", async () => {
+  mocks.runAgent.mockRejectedValueOnce(
+    new Error("agent lost connection after send"),
+  );
+  mocks.triggerWebhookDelivery.mockRejectedValueOnce(
+    new Error("webhook unavailable"),
+  );
+  await expect(createActivities(request)).rejects.toThrow(
+    "webhook unavailable",
+  );
+  const [row] = stored.values();
+  expect(row.caseDispatchPending).toBe(true);
+  expect(row.caseEffectsStartedAt).toBeInstanceOf(Date);
+  await createActivities({ ...request, messages: [] });
+  await processCase(mocks.add.mock.calls[0][1]);
+  expect(mocks.triggerWebhookDelivery).toHaveBeenCalledTimes(2);
+  expect(mocks.add).toHaveBeenCalledTimes(1);
+  expect(mocks.conversation).toHaveBeenCalledTimes(1);
+  expect(mocks.runAgent).toHaveBeenCalledTimes(1);
+});
+
+it("cancels a leased recording during preflight when automatic processing is disabled", async () => {
+  mocks.add.mockResolvedValue({ id: "queued" });
+  await createActivities(request);
+  const payload = mocks.add.mock.calls[0][1];
+  let release!: (allowed: boolean) => void;
+  mocks.credits.mockImplementationOnce(
+    () =>
+      new Promise<boolean>((resolve) => {
+        release = resolve;
+      }),
+  );
+  const worker = processCase(payload);
+  await vi.waitFor(() => expect(mocks.credits).toHaveBeenCalledOnce());
+  mocks.autoActivityRead = false;
+  await createActivities({ ...request, messages: [] });
+  release(true);
+  expect((await worker).success).toBe(false);
+  expect(stored.get(payload.activityId)?.caseDispatchPending).toBe(false);
+  expect(mocks.conversation).not.toHaveBeenCalled();
+  expect(mocks.runAgent).not.toHaveBeenCalled();
 });
