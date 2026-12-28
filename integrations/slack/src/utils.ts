@@ -24,6 +24,7 @@ export async function getUserDetails(userIds: string[], accessToken: string) {
     userIds.map(async (userId) => {
       const userResponse = await axios.get(`https://slack.com/api/users.info?user=${userId}`, {
         headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(5000),
       });
 
       return userResponse.data.user;
