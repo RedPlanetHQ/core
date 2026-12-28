@@ -23,8 +23,10 @@ model Activity {
   integrationAccount   IntegrationAccount? @relation(fields: [integrationAccountId], references: [id], onDelete: Cascade)
   integrationAccountId String?
 
-  webhookDispatchPending Boolean @default(false)
-  caseDispatchPending    Boolean @default(false)
+  webhookDispatchPending Boolean   @default(false)
+  caseDispatchPending    Boolean   @default(false)
+  caseDispatchLeaseUntil DateTime?
+  caseEffectsStartedAt   DateTime?
 
   rejectionReason String?
 

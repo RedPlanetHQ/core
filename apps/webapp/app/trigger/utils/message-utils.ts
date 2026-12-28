@@ -218,13 +218,14 @@ export const createActivities = async ({
   // the rest of the batch have had a chance to make progress.
   let dispatchError: unknown;
   if (isFathom) {
+    const now = new Date();
     const pending = await prisma.activity.findMany({
       where: {
         integrationAccountId,
         deleted: null,
         OR: [
           ...(webhooksEnabled ? [{ webhookDispatchPending: true }] : []),
-          { caseDispatchPending: true },
+          { caseDispatchPending: true, caseEffectsStartedAt: null },
         ],
       },
       select: {
@@ -232,6 +233,8 @@ export const createActivities = async ({
         text: true,
         webhookDispatchPending: true,
         caseDispatchPending: true,
+        caseDispatchLeaseUntil: true,
+        caseEffectsStartedAt: true,
       },
     });
 
@@ -265,17 +268,32 @@ export const createActivities = async ({
         }
       }
 
-      if (!activity.caseDispatchPending) continue;
+      // A pending webhook can also select a partially processed row.
+      if (!activity.caseDispatchPending || activity.caseEffectsStartedAt)
+        continue;
 
       if (!autoActivityRead) {
         // The user disabled activity processing after this recording was saved.
-        await prisma.activity.update({
-          where: { id: activity.id },
-          data: { caseDispatchPending: false },
+        await prisma.activity.updateMany({
+          where: {
+            id: activity.id,
+            integrationAccountId,
+            workspaceId: integrationAccount.workspaceId,
+            deleted: null,
+            caseEffectsStartedAt: null,
+            caseDispatchPending: true,
+          },
+          data: { caseDispatchPending: false, caseDispatchLeaseUntil: null },
         });
         continue;
       }
-      if (!user?.email) continue;
+      if (
+        !user?.email ||
+        (activity.caseDispatchLeaseUntil &&
+          activity.caseDispatchLeaseUntil > now)
+      ) {
+        continue;
+      }
 
       // Only the worker consumes the pending flag. A failed or ambiguous
       // enqueue can be retried even after BullMQ has discarded the old job.

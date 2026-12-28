@@ -78,6 +78,7 @@ export interface CASEPipelineResult {
  */
 export async function runCASEPipeline(
   input: CASEPipelineInput,
+  beforeEffects?: () => Promise<void>,
 ): Promise<CASEPipelineResult> {
   const {
     trigger,
@@ -119,6 +120,10 @@ export async function runCASEPipeline(
   }
 
   try {
+    // Both conversation paths can persist a message. Let recorded activities
+    // fence stale workers after credit checks and before the first write.
+    if (beforeEffects) await beforeEffects();
+
     // =========================================================================
     // Get or create conversation for this async job. Source = trigger type
     // slug so the sidebar History popover surfaces it under the right label

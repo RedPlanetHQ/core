@@ -465,10 +465,11 @@ export async function enqueueCase(
     attempts: 1,
     // The activity row owns replay protection. A job that finishes before
     // claiming it must release the ID so the next scan can try again.
-    ...(payload.type === "activity" && payload.activityId && {
-      removeOnComplete: true,
-      removeOnFail: true,
-    }),
+    ...(payload.type === "activity" &&
+      payload.activityId && {
+        removeOnComplete: true,
+        removeOnFail: true,
+      }),
     ...(throttleMs > 0 && { delay: throttleMs }),
   });
   return { id: job.id };

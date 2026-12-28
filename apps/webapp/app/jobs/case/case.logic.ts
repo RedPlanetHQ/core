@@ -17,6 +17,7 @@ import { env } from "~/env.server";
 import { buildDecisionContext } from "~/services/agent/context/decision-context";
 import {
   runCASEPipeline,
+  type CASEPipelineInput,
   type CASEPipelineResult,
 } from "~/services/agent/decision-agent-pipeline";
 import { getWorkspacePersona } from "~/models/workspace.server";
@@ -100,6 +101,69 @@ export async function processCase(
 // Internal: integration webhook → CASE
 // ---------------------------------------------------------------------------
 
+// Only preflight is leased. After the first possible conversation write,
+// replay could repeat an agent action, even if the worker reports failure.
+const CASE_PREFLIGHT_LEASE_MS = 5 * 60_000;
+
+async function runRecordedCase(
+  input: CASEPipelineInput,
+  activityId: string,
+  integrationAccountId: string,
+): Promise<CASEPipelineResult> {
+  const now = new Date();
+  const leaseUntil = new Date(now.getTime() + CASE_PREFLIGHT_LEASE_MS);
+  const scope = {
+    id: activityId,
+    integrationAccountId,
+    workspaceId: input.userData.workspaceId,
+    deleted: null,
+    caseDispatchPending: true,
+  };
+  const claim = await prisma.activity.updateMany({
+    where: {
+      ...scope,
+      caseEffectsStartedAt: null,
+      OR: [
+        { caseDispatchLeaseUntil: null },
+        { caseDispatchLeaseUntil: { lte: now } },
+      ],
+    },
+    data: { caseDispatchLeaseUntil: leaseUntil },
+  });
+  if (!claim.count) return { success: true };
+
+  let completed = false;
+  try {
+    const result = await runCASEPipeline(input, async () => {
+      const started = await prisma.activity.updateMany({
+        where: {
+          ...scope,
+          caseDispatchLeaseUntil: { equals: leaseUntil, gt: new Date() },
+          caseEffectsStartedAt: null,
+        },
+        data: { caseEffectsStartedAt: new Date() },
+      });
+      if (!started.count)
+        throw new Error("Recorded CASE claim expired or was cancelled");
+    });
+    completed = result.success;
+    return result;
+  } finally {
+    // Release only our lease. Preflight failures can retry immediately. If
+    // effects may have started, retain the marker for manual reconciliation.
+    await prisma.activity.updateMany({
+      where: { ...scope, caseDispatchLeaseUntil: leaseUntil },
+      data: {
+        caseDispatchLeaseUntil: null,
+        ...(completed && {
+          caseDispatchPending: false,
+          caseEffectsStartedAt: null,
+        }),
+      },
+    });
+  }
+}
+
 async function runActivityCase(
   payload: ActivityCaseData,
 ): Promise<{ success: boolean; error?: string }> {
@@ -154,23 +218,7 @@ async function runActivityCase(
     const client = new CoreClient({ baseUrl: env.APP_ORIGIN, token: token! });
     const executorTools = new HttpOrchestratorTools(client);
 
-    if (payload.activityId) {
-      // Claim immediately before starting the pipeline. Concurrent workers
-      // and delayed redeliveries must not run it twice for one recording.
-      const { count } = await prisma.activity.updateMany({
-        where: {
-          id: payload.activityId,
-          integrationAccountId,
-          workspaceId,
-          deleted: null,
-          caseDispatchPending: true,
-        },
-        data: { caseDispatchPending: false },
-      });
-      if (count === 0) return { success: true };
-    }
-
-    const result: CASEPipelineResult = await runCASEPipeline({
+    const input: CASEPipelineInput = {
       trigger,
       context,
       userPersona: userPersona?.content,
@@ -179,16 +227,26 @@ async function runActivityCase(
       reminderId: integrationAccountId,
       timezone: timezone ?? "UTC",
       executorTools,
-    });
+    };
+    const result = payload.activityId
+      ? await runRecordedCase(input, payload.activityId, integrationAccountId)
+      : await runCASEPipeline(input);
 
     if (!result.success) {
-      logger.error(`[case/activity] Pipeline failed for ${integrationAccountId}`, {
-        error: result.error,
-      });
+      logger.error(
+        `[case/activity] Pipeline failed for ${integrationAccountId}`,
+        {
+          activityId: payload.activityId,
+          error: result.error,
+        },
+      );
     }
     return { success: result.success, error: result.error };
   } catch (error) {
-    logger.error(`[case/activity] Failed for ${integrationAccountId}`, { error });
+    logger.error(`[case/activity] Failed for ${integrationAccountId}`, {
+      activityId: payload.activityId,
+      error,
+    });
     return {
       success: false,
       error: error instanceof Error ? error.message : "Unknown error",
