@@ -118,7 +118,11 @@ describe("processEpisodePreprocessing endUserId", () => {
   describe("when the session has a stored document", () => {
     function storeDocument(
       endUserId: string | null,
-      { type = "document", previousEndUserId = endUserId } = {},
+      {
+        type = "document",
+        previousEndUserId = endUserId,
+        hasContentChanged = true,
+      } = {},
     ) {
       const document = { type, content: "Alice prefers email.", endUserId };
       vi.mocked(prisma.document.findUnique).mockResolvedValue(document as any);
@@ -126,7 +130,7 @@ describe("processEpisodePreprocessing endUserId", () => {
       analyzeVersionChanges.mockResolvedValue({
         isNewSession: false,
         newVersion: 2,
-        hasContentChanged: true,
+        hasContentChanged,
         document,
         previousVersionSessionId: "session-1",
       });
@@ -192,6 +196,19 @@ describe("processEpisodePreprocessing endUserId", () => {
       expect(saved).toEqual([undefined]);
       expect(enqueued).toEqual([undefined]);
       expect(storedEndUserId()).toBeNull();
+    });
+
+    it("keeps it when the document is saved unchanged", async () => {
+      storeDocument(END_USER_ID, { hasContentChanged: false });
+
+      const { saved, enqueued } = await preprocess({
+        type: EpisodeType.DOCUMENT,
+        endUserId: END_USER_ID,
+      });
+
+      expect(saved).toEqual([END_USER_ID]);
+      expect(enqueued).toEqual([END_USER_ID]);
+      expect(storedEndUserId()).toBe(END_USER_ID);
     });
 
     it("stays unset once two endUsers have sent the document", async () => {
