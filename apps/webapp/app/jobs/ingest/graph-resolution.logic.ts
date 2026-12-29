@@ -26,6 +26,7 @@ import {
   findContradictoryStatementsBatch,
   findSimilarStatements,
   findStatementsWithSameSubjectObjectBatch,
+  getEndUserIdsForStatements,
   getStatements,
   invalidateStatements,
 } from "~/services/graphModels/statement";
@@ -1014,6 +1015,20 @@ async function resolveStatementsWithDuplicates(
       } else {
         const analysisResult = JSON.parse(jsonMatch[1]);
 
+        // A search limited to one end user returns every fact linked to that
+        // user's episodes, so a fact must not be shared between end users
+        const duplicateIds: string[] = analysisResult
+          .filter((r: any) => r.isDuplicate && r.duplicateId)
+          .map((r: any) => r.duplicateId);
+        const duplicateEndUserIds = episode.endUserId
+          ? await getEndUserIdsForStatements(duplicateIds, userId, workspaceId)
+          : undefined;
+        const canMergeInto = (statementUuid: string) => {
+          if (!duplicateEndUserIds) return true;
+          const endUserIds = duplicateEndUserIds.get(statementUuid) ?? [null];
+          return endUserIds.every((id) => id === episode.endUserId);
+        };
+
         // LLM now returns ONLY statements with issues (sparse output for performance)
         // First, assume all statements are kept as-is (no issues)
         const statementIdsWithIssues = new Set(
@@ -1034,7 +1049,14 @@ async function resolveStatementsWithDuplicates(
           );
           if (!triple) continue;
 
-          if (result.isDuplicate && result.duplicateId) {
+          if (
+            result.isDuplicate &&
+            result.duplicateId &&
+            !canMergeInto(result.duplicateId)
+          ) {
+            // Same fact from another end user - each one keeps their own
+            resolvedStatements.push(triple);
+          } else if (result.isDuplicate && result.duplicateId) {
             // Mark new statement for deletion, link episode to existing
             duplicateStatements.push({
               newStatementUuid: triple.statement.uuid,

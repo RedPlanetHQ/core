@@ -57,6 +57,19 @@ async function getPreviousVersionEpisodes(
 }
 
 /**
+ * Keep endUserId only when all the stored text that goes into the episode
+ * belongs to that same counterparty. A session can be shared.
+ */
+function keepEndUserId(
+  endUserId: string | undefined,
+  storedSources: { endUserId: string | null }[],
+): string | undefined {
+  return storedSources.every((source) => source.endUserId === endUserId)
+    ? endUserId
+    : undefined;
+}
+
+/**
  * Core business logic for preprocessing episodes
  * This is shared between Trigger.dev and BullMQ implementations
  *
@@ -85,6 +98,7 @@ export async function processEpisodePreprocessing(
     const type = episodeBody.type || EpisodeType.CONVERSATION;
     const sessionId = episodeBody.sessionId as string;
     let content = episodeBody.episodeBody;
+    let endUserId = episodeBody.endUserId || undefined;
 
     if (type === EpisodeType.DOCUMENT) {
       const document = await prisma.document.findUnique({
@@ -98,6 +112,7 @@ export async function processEpisodePreprocessing(
 
       if (document) {
         content = document.content;
+        endUserId = keepEndUserId(endUserId, [document]);
       }
     }
 
@@ -212,10 +227,13 @@ export async function processEpisodePreprocessing(
             },
             select: {
               content: true,
+              endUserId: true,
             },
           });
 
           if (document?.content) {
+            endUserId = keepEndUserId(endUserId, [document]);
+
             // Extract diff between old compact summary and new compact summary
             const diffContent = episodeDiffer.getGitStyleDiff(
               document.content,
@@ -256,6 +274,8 @@ export async function processEpisodePreprocessing(
           );
 
           if (previousVersionEpisodes.length > 0) {
+            endUserId = keepEndUserId(endUserId, previousVersionEpisodes);
+
             // Reconstruct full previous document
             const sortedPreviousChunks = previousVersionEpisodes.sort(
               (a, b) => (a.chunkIndex || 0) - (b.chunkIndex || 0),
@@ -359,7 +379,7 @@ export async function processEpisodePreprocessing(
           metadata: episodeBody.metadata || {},
           source: episodeBody.source,
           labelIds: episodeBody.labelIds,
-          endUserId: episodeBody.endUserId,
+          endUserId,
           sessionId,
           type: episodeType, // Use episodeType (CONVERSATION for compact conversations, DOCUMENT for regular documents)
           title: episodeBody.title,
@@ -382,7 +402,7 @@ export async function processEpisodePreprocessing(
           metadata: episodeBody.metadata || {},
           source: episodeBody.source,
           labelIds: episodeBody.labelIds,
-          endUserId: episodeBody.endUserId,
+          endUserId,
           sessionId,
           type,
           title: episodeBody.title,
@@ -541,6 +561,7 @@ export async function processEpisodePreprocessing(
           labelIds: episodeBody.labelIds || [],
           source: episodeBody.source,
           type: "document",
+          endUserId: endUserId ?? null,
           metadata: {
             chunkCount: chunked.totalChunks,
             contentHash: chunked.contentHash,
@@ -555,6 +576,7 @@ export async function processEpisodePreprocessing(
           content: chunked.originalContent,
           updatedAt: new Date(),
           sessionId,
+          endUserId: endUserId ?? null,
           metadata: {
             chunkCount: chunked.totalChunks,
             contentHash: chunked.contentHash,

@@ -535,6 +535,17 @@ export interface IGraphProvider {
     workspaceId?: string
   ): Promise<Map<string, string>>;
 
+  /**
+   * Get the distinct endUserIds of the episodes linked to each statement
+   * An episode without an endUserId counts as null
+   * @param statementUuids
+   */
+  getEndUserIdsForStatements(
+    statementUuids: string[],
+    userId: string,
+    workspaceId?: string
+  ): Promise<Map<string, (string | null)[]>>;
+
   // ===== TRIPLES =====
 
   /**
@@ -817,6 +828,7 @@ export interface IGraphProvider {
 
   /**
    * Get distinct topic label IDs and episode counts in a time range
+   * With endUserIds, `shared` marks labels also used for someone else
    * Used by handleTemporalFacets in search-v2
    */
   getTopicsForFacets(params: {
@@ -826,7 +838,7 @@ export interface IGraphProvider {
     startTime: Date;
     endTime?: Date;
     limit?: number;
-  }): Promise<{ labelId: string; episodeCount: number }[]>;
+  }): Promise<{ labelId: string; episodeCount: number; shared: boolean }[]>;
 
   /**
    * Get distinct entities mentioned in statements in a time range

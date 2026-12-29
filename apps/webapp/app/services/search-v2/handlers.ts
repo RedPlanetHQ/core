@@ -1277,13 +1277,15 @@ export async function handleTemporalFacets(
   // Resolve label names for topics
   let topics: RecallTopicFacet[] | undefined;
   if (topicsRaw) {
-    const labelIds = topicsRaw.map((t) => t.labelId);
+    // A shared label's name can come from another end user's text
+    const ownTopics = topicsRaw.filter((t) => !t.shared);
+    const labelIds = ownTopics.map((t) => t.labelId);
     const labels = await prisma.label.findMany({
       where: { id: { in: labelIds } },
       select: { id: true, name: true },
     });
     const nameMap = new Map(labels.map((l) => [l.id, l.name]));
-    topics = topicsRaw.map((t) => ({
+    topics = ownTopics.map((t) => ({
       labelId: t.labelId,
       labelName: nameMap.get(t.labelId) || t.labelId,
       episodeCount: t.episodeCount,
@@ -1294,8 +1296,8 @@ export async function handleTemporalFacets(
   const MAX_COMPACT_LENGTH = 2000;
   const TOP_LABELS_COUNT = 10;
   let compactSessions: { labelName: string; content: string }[] = [];
-  if (topics && topics.length > 0) {
-    const topLabelIds = [...topics]
+  if (topics && topicsRaw && topicsRaw.length > 0) {
+    const topLabelIds = [...topicsRaw]
       .sort((a, b) => b.episodeCount - a.episodeCount)
       .slice(0, TOP_LABELS_COUNT)
       .map((t) => t.labelId);
@@ -1327,7 +1329,7 @@ export async function handleTemporalFacets(
     const labelNameMap = new Map(topics.map((t) => [t.labelId, t.labelName]));
     compactSessions = Array.from(latestByLabel.entries()).map(
       ([lid, content]) => ({
-        labelName: labelNameMap.get(lid) ?? lid,
+        labelName: labelNameMap.get(lid) ?? "Conversation",
         content:
           content.length > MAX_COMPACT_LENGTH
             ? content.slice(0, MAX_COMPACT_LENGTH) + "…"
@@ -1338,7 +1340,7 @@ export async function handleTemporalFacets(
 
   // Compute aggregate stats
   const totalEpisodes =
-    topics?.reduce((sum, t) => sum + t.episodeCount, 0) ?? 0;
+    topicsRaw?.reduce((sum, t) => sum + t.episodeCount, 0) ?? 0;
   // Merge graph aspects + voice aspects into a single sorted list
   const mergedAspects = [
     ...(aspectsRaw ?? []),
@@ -1354,7 +1356,7 @@ export async function handleTemporalFacets(
   ].sort((a, b) => b.statementCount - a.statementCount);
 
   const newFacts = mergedAspects.reduce((sum, a) => sum + a.statementCount, 0);
-  const activeTopics = topics?.length ?? 0;
+  const activeTopics = topicsRaw?.length ?? 0;
 
   logger.debug(
     `[Handler:temporal_facets] Done in ${Date.now() - startTime}ms. ` +

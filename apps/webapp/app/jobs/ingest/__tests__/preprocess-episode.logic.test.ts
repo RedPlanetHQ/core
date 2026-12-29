@@ -40,6 +40,7 @@ import { getRecentEpisodes } from "~/services/vectorStorage.server";
 import { processEpisodePreprocessing } from "../preprocess-episode.logic";
 
 const END_USER_ID = "visitor:alice-abc123";
+const OTHER_END_USER_ID = "visitor:bob-def456";
 
 const LONG_TEXT = Array.from(
   { length: 60 },
@@ -114,31 +115,119 @@ describe("processEpisodePreprocessing endUserId", () => {
     },
   );
 
-  it("keeps it when an existing document changes", async () => {
-    analyzeVersionChanges.mockResolvedValue({
-      isNewSession: false,
-      newVersion: 2,
-      hasContentChanged: true,
-      document: { type: "document" },
-      previousVersionSessionId: "session-1",
-    });
-    vi.mocked(getRecentEpisodes).mockResolvedValue([
-      { version: 1, chunkIndex: 0, content: "Alice prefers phone." },
-    ] as any);
+  describe("when the session has a stored document", () => {
+    function storeDocument(
+      endUserId: string | null,
+      { type = "document", previousEndUserId = endUserId } = {},
+    ) {
+      const document = { type, content: "Alice prefers email.", endUserId };
+      vi.mocked(prisma.document.findUnique).mockResolvedValue(document as any);
+      vi.mocked(prisma.document.findFirst).mockResolvedValue(document as any);
+      analyzeVersionChanges.mockResolvedValue({
+        isNewSession: false,
+        newVersion: 2,
+        hasContentChanged: true,
+        document,
+        previousVersionSessionId: "session-1",
+      });
+      vi.mocked(getRecentEpisodes).mockResolvedValue([
+        {
+          version: 1,
+          chunkIndex: 0,
+          content: "Alice prefers phone.",
+          endUserId: previousEndUserId,
+        },
+      ] as any);
+    }
 
-    const { saved, enqueued } = await preprocess({
-      type: EpisodeType.DOCUMENT,
-      endUserId: END_USER_ID,
+    const storedEndUserId = () =>
+      vi.mocked(prisma.document.upsert).mock.lastCall?.[0].update.endUserId;
+
+    it.each(["document", "conversation"])(
+      "keeps it when a changed %s is about the same endUser",
+      async (type) => {
+        storeDocument(END_USER_ID, { type });
+
+        const { saved, enqueued } = await preprocess({
+          type: EpisodeType.DOCUMENT,
+          endUserId: END_USER_ID,
+        });
+
+        expect(saved).toEqual([END_USER_ID]);
+        expect(enqueued).toEqual([END_USER_ID]);
+        expect(storedEndUserId()).toBe(END_USER_ID);
+      },
+    );
+
+    it.each([
+      ["document", END_USER_ID],
+      ["document", null],
+      ["conversation", END_USER_ID],
+      ["conversation", null],
+    ])(
+      "leaves it unset when the stored %s has endUserId %s",
+      async (type, endUserId) => {
+        storeDocument(endUserId, { type });
+
+        const { saved, enqueued } = await preprocess({
+          type: EpisodeType.DOCUMENT,
+          episodeBody: "Bob prefers phone.",
+          endUserId: OTHER_END_USER_ID,
+        });
+
+        expect(saved).toEqual([undefined]);
+        expect(enqueued).toEqual([undefined]);
+        expect(storedEndUserId()).toBeNull();
+      },
+    );
+
+    it("leaves it unset when the diff has another endUser's text", async () => {
+      storeDocument(OTHER_END_USER_ID, { previousEndUserId: END_USER_ID });
+
+      const { saved, enqueued } = await preprocess({
+        type: EpisodeType.DOCUMENT,
+        endUserId: OTHER_END_USER_ID,
+      });
+
+      expect(saved).toEqual([undefined]);
+      expect(enqueued).toEqual([undefined]);
+      expect(storedEndUserId()).toBeNull();
     });
 
-    expect(saved).toEqual([END_USER_ID]);
-    expect(enqueued).toEqual([END_USER_ID]);
+    it("stays unset once two endUsers have sent the document", async () => {
+      let stored: any = null;
+      vi.mocked(prisma.document.findUnique).mockImplementation(
+        (async () => stored) as any,
+      );
+      vi.mocked(prisma.document.upsert).mockImplementation(
+        (async ({ create, update }: any) =>
+          (stored = stored ? { ...stored, ...update } : create)) as any,
+      );
+
+      for (const endUserId of [END_USER_ID, OTHER_END_USER_ID, END_USER_ID]) {
+        await preprocess({ type: EpisodeType.DOCUMENT, endUserId });
+      }
+
+      expect(
+        vi.mocked(saveEpisode).mock.calls.map(([e]) => e.endUserId),
+      ).toEqual([END_USER_ID, undefined, undefined]);
+    });
   });
 
   it.each([EpisodeType.CONVERSATION, EpisodeType.DOCUMENT])(
     "leaves it unset on a %s when the caller sends none",
     async (type) => {
       const { saved, enqueued } = await preprocess({ type });
+
+      expect(saved).toEqual([undefined]);
+      expect(enqueued).toEqual([undefined]);
+    },
+  );
+
+  it.each([EpisodeType.CONVERSATION, EpisodeType.DOCUMENT])(
+    "treats an empty string on a %s as unset",
+    async (type) => {
+      const { saved, enqueued } = await preprocess({ type, endUserId: "" });
 
       expect(saved).toEqual([undefined]);
       expect(enqueued).toEqual([undefined]);

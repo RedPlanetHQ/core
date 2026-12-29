@@ -257,12 +257,20 @@ export function createSearchV2Methods(core: Neo4jCore) {
       startTime: Date;
       endTime?: Date;
       limit?: number;
-    }): Promise<{ labelId: string; episodeCount: number }[]> {
+    }): Promise<{ labelId: string; episodeCount: number; shared: boolean }[]> {
       const wsFilter = params.workspaceId ? ", workspaceId: $workspaceId" : "";
       const endUserFilter =
         params.endUserIds && params.endUserIds.length > 0
           ? "AND e.endUserId IS NOT NULL AND e.endUserId IN $endUserIds"
           : "";
+      // Labels belong to the workspace: mark those also used for someone else
+      const shared = endUserFilter
+        ? `EXISTS {
+          MATCH (other:Episode {userId: $userId${wsFilter}})
+          WHERE labelId IN other.labelIds
+            AND (other.endUserId IS NULL OR NOT other.endUserId IN $endUserIds)
+        }`
+        : "false";
       const limit = params.limit || 20;
 
       // e.createdAt is stored as an ISO string — use string comparison
@@ -273,7 +281,8 @@ export function createSearchV2Methods(core: Neo4jCore) {
           AND e.labelIds IS NOT NULL AND size(e.labelIds) > 0
           ${endUserFilter}
         UNWIND e.labelIds AS labelId
-        RETURN DISTINCT labelId, count(DISTINCT e) AS episodeCount
+        WITH labelId, count(DISTINCT e) AS episodeCount
+        RETURN labelId, episodeCount, ${shared} AS shared
         ORDER BY episodeCount DESC
         LIMIT ${limit}
       `;
@@ -289,6 +298,7 @@ export function createSearchV2Methods(core: Neo4jCore) {
       return results.map((r) => ({
         labelId: r.get("labelId") as string,
         episodeCount: r.get("episodeCount").toNumber() as number,
+        shared: r.get("shared") as boolean,
       }));
     },
 
@@ -309,6 +319,13 @@ export function createSearchV2Methods(core: Neo4jCore) {
         params.endUserIds && params.endUserIds.length > 0
           ? "AND e.endUserId IS NOT NULL AND e.endUserId IN $endUserIds"
           : "";
+      // End users can share an entity: only return its name if the matched fact uses it or no one else has it
+      const nameFilter = endUserFilter
+        ? `AND (toLower(s.fact) CONTAINS toLower(subject.name) OR NOT EXISTS {
+            MATCH (subject)<-[:HAS_SUBJECT|HAS_PREDICATE|HAS_OBJECT]-(:Statement)<-[:HAS_PROVENANCE]-(other:Episode)
+            WHERE other.endUserId IS NULL OR NOT other.endUserId IN $endUserIds
+          })`
+        : "";
       const limit = params.limit || 20;
 
       // s.validAt and s.invalidAt are stored as ISO strings — use string comparison
@@ -320,6 +337,7 @@ export function createSearchV2Methods(core: Neo4jCore) {
           ${endUserFilter}
         MATCH (s)-[:HAS_SUBJECT]->(subject:Entity {userId: $userId${wsFilter}})
         WHERE subject.name IS NOT NULL
+          ${nameFilter}
         RETURN DISTINCT subject.uuid AS entityUuid, subject.name AS entityName, count(DISTINCT s) AS mentionCount
         ORDER BY mentionCount DESC
         LIMIT ${limit}

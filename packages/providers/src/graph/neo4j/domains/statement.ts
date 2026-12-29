@@ -425,6 +425,29 @@ export function createStatementMethods(core: Neo4jCore) {
         });
 
         return map;
+      },
+
+    async getEndUserIdsForStatements(statementUuids: string[], userId: string, workspaceId?: string) {
+      const endUserIds = new Map<string, (string | null)[]>();
+      if (statementUuids.length === 0) {
+        return endUserIds;
       }
+
+      const wsFilter = workspaceId ? " AND s.workspaceId = $workspaceId" : "";
+      const query = `
+        MATCH (s:Statement)<-[:HAS_PROVENANCE]-(e:Episode)
+        WHERE s.uuid IN $statementUuids AND s.userId = $userId${wsFilter}
+        RETURN DISTINCT s.uuid as statementUuid, e.endUserId as endUserId
+      `;
+
+      const records = await core.runQuery(query, { statementUuids, userId, ...(workspaceId && { workspaceId }) });
+
+      records.forEach((record) => {
+        const statementUuid = record.get("statementUuid");
+        endUserIds.set(statementUuid, [...(endUserIds.get(statementUuid) ?? []), record.get("endUserId") ?? null]);
+      });
+
+      return endUserIds;
+    }
   };
 }

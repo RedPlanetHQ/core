@@ -235,9 +235,9 @@ model Document {
   contentHash String?
   chunkHashes String[]
 
-  // External identifier for the counterparty this compacted session is
-  // about (mirrors EpisodicNode.endUserId — inherited from the session's
-  // episodes at compaction time). Nullable; indexed for search filtering.
+  // External identifier for the counterparty this document or compacted
+  // session is about (mirrors EpisodicNode.endUserId). Null unless all of
+  // its text belongs to that one counterparty. Indexed for search filtering.
   endUserId String?
 
   editedBy    String
