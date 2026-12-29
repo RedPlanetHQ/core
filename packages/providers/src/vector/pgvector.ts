@@ -797,7 +797,8 @@ export class PgVectorProvider implements IVectorProvider {
     version?: number,
     workspaceId?: string
   ): Promise<EpisodeEmbedding[]> {
-    return await this.prisma.episodeEmbedding.findMany({
+    // Take the newest rows, then return them oldest first for the callers.
+    const episodes = await this.prisma.episodeEmbedding.findMany({
       where: {
         userId,
         ...(workspaceId && { workspaceId }),
@@ -805,9 +806,11 @@ export class PgVectorProvider implements IVectorProvider {
         ...(excludeIds && excludeIds.length > 0 && { id: { notIn: excludeIds } }),
         ...(version && { version }),
       },
-      orderBy: { createdAt: "asc" },
+      orderBy: { createdAt: "desc" },
       take: limit,
     });
+
+    return episodes.reverse();
   }
   /**
    * Health check - verify connection and pgvector extension
