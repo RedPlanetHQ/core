@@ -363,6 +363,9 @@ export const updateDocumentContent = async (
       latestDocumentLog.status === "FAILED") &&
     latestDocumentLog.createdAt > fourMinutesAgo;
 
+  // An edit does not say who the new text is about
+  const endUserId = content === document.content ? document.endUserId : null;
+
   await prisma.document.update({
     where: {
       id,
@@ -370,8 +373,7 @@ export const updateDocumentContent = async (
     },
     data: {
       content,
-      // An edit does not say who the new text is about
-      endUserId: content === document.content ? document.endUserId : null,
+      endUserId,
     },
   });
 
@@ -381,6 +383,7 @@ export const updateDocumentContent = async (
     const updatedData = {
       ...existingData,
       episodeBody: content,
+      endUserId: endUserId ?? undefined,
     };
 
     await prisma.ingestionQueue.update({
@@ -404,6 +407,7 @@ export const updateDocumentContent = async (
       source: document.source ?? "core",
       referenceTime: new Date().toISOString(),
       delay: true,
+      endUserId: endUserId ?? undefined,
     };
 
     const newLog = await addToQueue(newLogData, userId, workspaceId);

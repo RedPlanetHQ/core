@@ -32,6 +32,15 @@ async function edit(content: string, endUserId: string | null = ALICE) {
   return vi.mocked(prisma.document.update).mock.calls[0][0].data;
 }
 
+function storeQueuedJob() {
+  vi.mocked(prisma.ingestionQueue.findFirst).mockResolvedValue({
+    id: "queue-1",
+    status: "PENDING",
+    createdAt: new Date(),
+    data: { episodeBody: TEXT, endUserId: ALICE },
+  } as any);
+}
+
 describe("updateDocumentContent endUserId", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -46,12 +55,7 @@ describe("updateDocumentContent endUserId", () => {
   });
 
   it("clears it when the text changes before the queued job runs", async () => {
-    vi.mocked(prisma.ingestionQueue.findFirst).mockResolvedValue({
-      id: "queue-1",
-      status: "PENDING",
-      createdAt: new Date(),
-      data: { episodeBody: TEXT, endUserId: ALICE },
-    } as any);
+    storeQueuedJob();
     const content = "Bob prefers phone.";
 
     expect(await edit(content)).toEqual({ content, endUserId: null });
@@ -64,4 +68,23 @@ describe("updateDocumentContent endUserId", () => {
       expect(await edit(TEXT, endUserId)).toEqual({ content: TEXT, endUserId });
     },
   );
+
+  it("passes it to a new job only when the text is unchanged", async () => {
+    await edit(TEXT);
+    await edit("Bob prefers phone.");
+
+    const jobs = vi.mocked(addToQueue).mock.calls.map(([job]) => job.endUserId);
+    expect(jobs).toEqual([ALICE, undefined]);
+  });
+
+  it("keeps it on the queued job only when the text is unchanged", async () => {
+    storeQueuedJob();
+    await edit(TEXT);
+    await edit("Bob prefers phone.");
+
+    const jobs = vi
+      .mocked(prisma.ingestionQueue.update)
+      .mock.calls.map(([{ data }]) => (data.data as any).endUserId);
+    expect(jobs).toEqual([ALICE, undefined]);
+  });
 });
