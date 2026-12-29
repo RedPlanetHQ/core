@@ -359,6 +359,7 @@ export async function processEpisodePreprocessing(
           metadata: episodeBody.metadata || {},
           source: episodeBody.source,
           labelIds: episodeBody.labelIds,
+          endUserId: episodeBody.endUserId,
           sessionId,
           type: episodeType, // Use episodeType (CONVERSATION for compact conversations, DOCUMENT for regular documents)
           title: episodeBody.title,
@@ -381,6 +382,7 @@ export async function processEpisodePreprocessing(
           metadata: episodeBody.metadata || {},
           source: episodeBody.source,
           labelIds: episodeBody.labelIds,
+          endUserId: episodeBody.endUserId,
           sessionId,
           type,
           title: episodeBody.title,
