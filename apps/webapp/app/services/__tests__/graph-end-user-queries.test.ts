@@ -75,10 +75,11 @@ describe("getEntitiesForFacets", () => {
 
 describe("getTopicsForFacets", () => {
   const labelFilter = "WHERE labelId IN other.labelIds";
-  const query = async (endUserIds?: string[]) => {
+  const query = async (endUserIds?: string[], workspaceId?: string) => {
     const core = fakeCore();
     await createSearchV2Methods(core as any).getTopicsForFacets({
       userId: "user-1",
+      workspaceId,
       startTime: new Date("2026-01-01T00:00:00.000Z"),
       endUserIds,
     });
@@ -87,6 +88,16 @@ describe("getTopicsForFacets", () => {
 
   it("checks if labels are used for other end users", async () => {
     expect(await query([ALICE])).toContain(labelFilter);
+  });
+
+  it("checks the episodes of every account in the workspace", async () => {
+    expect(await query([ALICE], "workspace-1")).toContain(
+      "(other:Episode {workspaceId: $workspaceId})",
+    );
+  });
+
+  it("stays within the account without a workspaceId", async () => {
+    expect(await query([ALICE])).toContain("(other:Episode {userId: $userId})");
   });
 
   it("marks no label as shared without an end user filter", async () => {

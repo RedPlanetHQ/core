@@ -264,9 +264,10 @@ export function createSearchV2Methods(core: Neo4jCore) {
           ? "AND e.endUserId IS NOT NULL AND e.endUserId IN $endUserIds"
           : "";
       // Labels belong to the workspace: mark those also used for someone else
+      const labelScope = params.workspaceId ? "workspaceId: $workspaceId" : "userId: $userId";
       const shared = endUserFilter
         ? `EXISTS {
-          MATCH (other:Episode {userId: $userId${wsFilter}})
+          MATCH (other:Episode {${labelScope}})
           WHERE labelId IN other.labelIds
             AND (other.endUserId IS NULL OR NOT other.endUserId IN $endUserIds)
         }`

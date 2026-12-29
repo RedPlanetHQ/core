@@ -370,6 +370,8 @@ export const updateDocumentContent = async (
     },
     data: {
       content,
+      // An edit does not say who the new text is about
+      endUserId: content === document.content ? document.endUserId : null,
     },
   });
 

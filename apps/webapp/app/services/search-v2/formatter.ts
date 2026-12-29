@@ -62,7 +62,13 @@ export function formatRecallAsMarkdown(result: RecallResult): string {
       sections.push(`*${totalEpisodes} conversation${totalEpisodes !== 1 ? "s" : ""} · ${newFacts} new fact${newFacts !== 1 ? "s" : ""} · ${activeTopics} topic${activeTopics !== 1 ? "s" : ""}*\n`);
     }
 
-    if (!facets.topics?.length && !facets.entities?.length && !facets.aspects?.length) {
+    if (
+      !facets.topics?.length &&
+      !facets.entities?.length &&
+      !facets.aspects?.length &&
+      !facets.compactSessions?.length &&
+      !facets.stats?.totalEpisodes
+    ) {
       sections.push("*No data found in the requested time range.*\n");
     }
 
