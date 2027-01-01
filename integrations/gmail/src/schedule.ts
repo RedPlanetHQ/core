@@ -4,6 +4,7 @@ import TurndownService from 'turndown';
 
 interface GmailSettings {
   lastSyncTime?: string;
+  initialSyncTime?: string;
   lastUserEventTime?: string;
   emailAddress?: string;
 }
@@ -258,6 +259,8 @@ export const handleSchedule = async (
   integrationDefinition?: any,
   state?: Record<string, string>
 ) => {
+  let settings: GmailSettings = {};
+
   try {
     // Check if we have a valid access token
     if (!config?.access_token) {
@@ -265,10 +268,17 @@ export const handleSchedule = async (
     }
 
     // Get settings or initialize if not present
-    let settings = (state || {}) as GmailSettings;
+    settings = (state || {}) as GmailSettings;
+
+    // Keep the first attempt's rolling lookback stable across retries until
+    // a successful scan can establish a real checkpoint.
+    if (!settings.lastSyncTime && !settings.initialSyncTime) {
+      settings.initialSyncTime = getDefaultSyncTime();
+    }
 
     // Default to 24 hours ago if no last sync time
-    const lastSyncTime = settings.lastSyncTime || getDefaultSyncTime();
+    const lastSyncTime =
+      settings.lastSyncTime || settings.initialSyncTime || getDefaultSyncTime();
 
     // Create Gmail client
     const gmailConfig: GmailConfig = {
@@ -321,6 +331,8 @@ export const handleSchedule = async (
     // Only save state if emails were processed
     const latestEmailTime = Math.max(receivedLastTime, sentLastTime);
     if (latestEmailTime > 0) {
+      // The observed messages provide a checkpoint, so the retry baseline is no longer needed.
+      delete settings.initialSyncTime;
       // Never skip ahead of messages actually observed by this sync.
       const newSyncTime = new Date(latestEmailTime).toISOString();
       messages.push({
@@ -336,6 +348,14 @@ export const handleSchedule = async (
     return messages;
   } catch (error) {
     console.error('Error in handleSchedule:', error);
+    if (!settings.lastSyncTime && settings.initialSyncTime) {
+      return [
+        {
+          type: 'state',
+          data: { ...settings },
+        },
+      ];
+    }
     return [];
   }
 };

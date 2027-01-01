@@ -220,6 +220,41 @@ it.each(['inbox', 'sent'] as const)(
   }
 );
 
+it('keeps the initial lookback stable when a first-sync retry starts later', async () => {
+  const firstNow = firstTime + 24 * 60 * 60 * 1000;
+  const now = vi.spyOn(Date, 'now').mockReturnValue(firstNow);
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  inbox.push({ id: 'near-boundary', time: firstTime + 5000 });
+  gmail.list.mockRejectedValueOnce(new Error('Service unavailable'));
+
+  try {
+    const failed = await handleSchedule(
+      { access_token: 'test-token' },
+      definition,
+      { emailAddress: 'user@example.com' }
+    );
+    expect(checkpoint(failed)).toMatchObject({
+      initialSyncTime: new Date(firstTime).toISOString(),
+    });
+
+    now.mockReturnValue(firstNow + 60 * 60 * 1000);
+    const retried = await handleSchedule(
+      { access_token: 'test-token' },
+      definition,
+      checkpoint(failed)
+    );
+
+    expect(activities(retried).map(message => message.data.sourceURL)).toEqual([
+      expect.stringContaining('/near-boundary'),
+    ]);
+    expect(checkpoint(retried)?.lastSyncTime).toBe(new Date(firstTime + 5000).toISOString());
+    expect(checkpoint(retried)).not.toHaveProperty('initialSyncTime');
+  } finally {
+    now.mockRestore();
+    log.mockRestore();
+  }
+});
+
 it('continues when a listed message has been deleted before its details are fetched', async () => {
   inbox.push({ id: 'deleted', time: firstTime }, { id: 'remaining', time: firstTime + 1000 });
   gmail.get.mockRejectedValueOnce(Object.assign(new Error('Not Found'), { status: 404 }));
