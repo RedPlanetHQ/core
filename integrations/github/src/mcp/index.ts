@@ -321,7 +321,9 @@ async function handleCustomToolCall(
           const templates = files
             .filter(
               (f: any) =>
-                f.name.endsWith('.yml') || f.name.endsWith('.yaml') || f.name.endsWith('.md'),
+                f.type === 'file' &&
+                f.name !== 'config.yml' &&
+                (f.name.endsWith('.yml') || f.name.endsWith('.yaml') || f.name.endsWith('.md')),
             )
             .map((f: any) => `- ${f.name} (Type: ${f.name.endsWith('.md') ? 'Markdown' : 'YAML'})`)
             .join('\n');
