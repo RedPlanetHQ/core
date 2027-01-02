@@ -43,17 +43,14 @@ async function getPreviousVersionEpisodes(
   previousVersion: number,
   workspaceId?: string,
 ): Promise<EpisodeEmbedding[]> {
-  const allEpisodes = await getRecentEpisodes(
+  return await getRecentEpisodes(
     userId,
     200,
     sessionId,
     undefined,
-    undefined,
+    previousVersion,
     workspaceId,
   );
-
-  // Filter to get only episodes from previous version
-  return allEpisodes.filter((ep) => ep.version === previousVersion);
 }
 
 /**
