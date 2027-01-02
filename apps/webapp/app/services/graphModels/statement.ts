@@ -336,6 +336,22 @@ export async function getEpisodeIdsForStatements(statementUuids: string[], userI
 }
 
 /**
+ * Get the distinct endUserIds of the episodes linked to each statement.
+ * An episode without an endUserId counts as null.
+ */
+export async function getEndUserIdsForStatements(
+  statementUuids: string[],
+  userId: string,
+  workspaceId?: string,
+): Promise<Map<string, (string | null)[]>> {
+  return getGraphProvider().getEndUserIdsForStatements(
+    statementUuids,
+    userId,
+    workspaceId,
+  );
+}
+
+/**
  * Get valid statements for an episode filtered by aspects.
  * Used to check if an episode produced persona-relevant statements (Identity, Preference, Directive).
  */

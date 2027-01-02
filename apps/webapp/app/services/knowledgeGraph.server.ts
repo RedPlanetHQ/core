@@ -65,6 +65,18 @@ import { type ModelMessage } from "ai";
 // Default number of previous episodes to retrieve for context
 const DEFAULT_EPISODE_WINDOW = 5;
 
+// Context episodes are merged into the stored content of the new episode, which
+// scoped searches return. For an episode about one endUser, only use context
+// about that same endUser.
+function forEndUser<T extends { endUserId?: string | null }>(
+  episodes: T[],
+  endUserId?: string,
+): T[] {
+  return endUserId
+    ? episodes.filter((ep) => ep.endUserId === endUserId)
+    : episodes;
+}
+
 export class KnowledgeGraphService {
   async getEmbedding(text: string) {
     return getEmbedding(text);
@@ -150,6 +162,7 @@ export class KnowledgeGraphService {
           [episode.uuid],
           params.version,
         );
+        previousEpisodes = forEndUser(previousEpisodes, params.endUserId);
 
         if (previousEpisodes.length > 0) {
           sessionContext = previousEpisodes
@@ -171,14 +184,17 @@ export class KnowledgeGraphService {
           const changesEmbedding = await this.getEmbedding(queryText);
 
           // Search previous version episodes by semantic similarity
-          const relatedPreviousChunks = await searchEpisodesByEmbedding({
-            embedding: changesEmbedding,
-            userId: params.userId,
-            limit: 3, // Top 3 most related chunks
-            excludeIds: [episode.uuid],
-            sessionId: params.sessionId,
-            version: previousVersion,
-          });
+          const relatedPreviousChunks = forEndUser(
+            await searchEpisodesByEmbedding({
+              embedding: changesEmbedding,
+              userId: params.userId,
+              limit: 3, // Top 3 most related chunks
+              excludeIds: [episode.uuid],
+              sessionId: params.sessionId,
+              version: previousVersion,
+            }),
+            params.endUserId,
+          );
 
           console.log("relatedPreviousChunks: ", relatedPreviousChunks.length);
 
@@ -208,6 +224,7 @@ export class KnowledgeGraphService {
           params.sessionId,
           [episode.uuid],
         );
+        previousEpisodes = forEndUser(previousEpisodes, params.endUserId);
 
         if (previousEpisodes.length > 0) {
           sessionContext = previousEpisodes
@@ -234,6 +251,7 @@ export class KnowledgeGraphService {
         params.type,
         previousVersionContent,
         params.userName,
+        params.endUserId,
       );
 
       const normalizedTime = Date.now();
@@ -739,6 +757,7 @@ export class KnowledgeGraphService {
     contentType?: EpisodeType,
     previousVersionContent?: string,
     userName?: string,
+    endUserId?: string,
   ) {
     // Format entity types for prompt
     const entityTypes = EntityTypes.filter((t) => t !== "Predicate")
@@ -746,7 +765,11 @@ export class KnowledgeGraphService {
       .join("\n");
 
     // Get related memories
-    const relatedMemories = await this.getRelatedMemories(episodeBody, userId);
+    const relatedMemories = await this.getRelatedMemories(
+      episodeBody,
+      userId,
+      endUserId,
+    );
 
     // Fetch ingestion rules for this source
     const ingestionRules = await this.getIngestionRulesForSource(
@@ -840,6 +863,7 @@ export class KnowledgeGraphService {
   private async getRelatedMemories(
     episodeContent: string,
     userId: string,
+    endUserId?: string,
     options: {
       episodeLimit?: number;
       factLimit?: number;
@@ -856,12 +880,15 @@ export class KnowledgeGraphService {
       const contentEmbedding = await this.getEmbedding(episodeContent);
 
       // Retrieve semantically similar episodes (excluding very recent ones that are already in context)
-      const relatedEpisodes = await searchEpisodesByEmbedding({
-        embedding: contentEmbedding,
-        userId,
-        limit: episodeLimit,
-        minSimilarity,
-      });
+      const relatedEpisodes = forEndUser(
+        await searchEpisodesByEmbedding({
+          embedding: contentEmbedding,
+          userId,
+          limit: episodeLimit,
+          minSimilarity,
+        }),
+        endUserId,
+      );
 
       // Retrieve semantically similar facts/statements
       const relatedFacts = await searchStatementsByEmbedding({

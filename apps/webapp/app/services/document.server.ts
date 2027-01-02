@@ -329,11 +329,14 @@ export const updateDocumentContent = async (
 ) => {
   const id = document.id;
 
+  // An edit does not say who the new text is about
+  const endUserId = content === document.content ? document.endUserId : null;
+
   // Persona documents should not be re-ingested when edited
   if (document.source === "persona" || document.source === "persona-v2") {
     await prisma.document.update({
       where: { id, workspaceId },
-      data: { content },
+      data: { content, endUserId },
     });
 
     return {
@@ -370,6 +373,7 @@ export const updateDocumentContent = async (
     },
     data: {
       content,
+      endUserId,
     },
   });
 
@@ -379,6 +383,7 @@ export const updateDocumentContent = async (
     const updatedData = {
       ...existingData,
       episodeBody: content,
+      endUserId: endUserId ?? undefined,
     };
 
     await prisma.ingestionQueue.update({
@@ -402,6 +407,7 @@ export const updateDocumentContent = async (
       source: document.source ?? "core",
       referenceTime: new Date().toISOString(),
       delay: true,
+      endUserId: endUserId ?? undefined,
     };
 
     const newLog = await addToQueue(newLogData, userId, workspaceId);

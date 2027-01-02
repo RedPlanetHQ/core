@@ -352,6 +352,7 @@ export class SearchService {
     const compactedEpisodes = await this.replaceWithCompacts(
       sortedEpisodes,
       userId,
+      opts.endUserIds,
     );
 
     // Apply token budget to episodes (drop least relevant from tail until under budget)
@@ -620,6 +621,7 @@ export class SearchService {
   private async replaceWithCompacts(
     episodesWithScores: (EpisodeWithProvenance & { rerankScore: number })[],
     userId: string,
+    endUserIds?: string[],
   ): Promise<
     Array<{
       uuid: string;
@@ -663,15 +665,16 @@ export class SearchService {
 
     // Fetch session compacts.
     //
-    // endUserId note: the sessionIds we look up here come from episodes
-    // that already passed the caller's endUserIds filter (applied at the
-    // searcher / graph-provider layer). endUserId is stamped once at
-    // ingest and is stable per sessionId (one session = one conversation
-    // with one counterparty), so the compact for that session was built
-    // from episodes with the same endUserId. No secondary filter needed.
+    // endUserId note: the episodes here already passed the caller's
+    // endUserIds filter, but a session can be shared and these compacts
+    // don't record whose text they hold. For a scoped search, keep the
+    // matched episodes instead of swapping in the compact.
     const compactMap = new Map<string, any>();
+    const compactSessionIds = endUserIds?.length
+      ? []
+      : Array.from(sessionGroups.keys());
     await Promise.all(
-      Array.from(sessionGroups.keys()).map(async (sessionId) => {
+      compactSessionIds.map(async (sessionId) => {
         const compact = await getCompactedSessionBySessionId(sessionId, userId);
         if (compact) {
           compactMap.set(sessionId, compact);

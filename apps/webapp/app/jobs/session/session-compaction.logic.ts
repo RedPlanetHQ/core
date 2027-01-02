@@ -271,13 +271,20 @@ async function upsertDocumentFromCompaction(
   workspaceId: string,
   episodes: EpisodicNode[],
   priorCoveredUntil?: string | null,
+  existingCompact?: Document,
 ): Promise<Document | undefined> {
   try {
     // Extract label IDs from first episode (if available)
     const labelIds = episodes[0]?.labelIds || [];
-    // Every episode in a compacted session shares the same counterparty,
-    // so grab endUserId from the first one and stamp it on the Document.
-    const endUserId = episodes[0]?.endUserId ?? null;
+    // A session can be shared, so only stamp endUserId when everything in the
+    // summary belongs to that one counterparty: this batch and the summary it
+    // is merged into. Otherwise write null, so scoped searches leave it out.
+    // An untagged summary stays untagged, since its text may be anyone's.
+    const endUserIds = new Set(episodes.map((e) => e.endUserId || null));
+    if (existingCompact) {
+      endUserIds.add(existingCompact.endUserId || null);
+    }
+    const endUserId = endUserIds.size === 1 ? [...endUserIds][0] : null;
 
     // Get title using smart title generation
     const title = await getTitleForCompactedSession(
@@ -431,6 +438,7 @@ async function updateCompaction(
     workspaceId,
     newEpisodes,
     priorCoveredUntil,
+    existingCompact,
   );
 
   logger.info(`Compaction updated and stored in vector DB and Document table`, {

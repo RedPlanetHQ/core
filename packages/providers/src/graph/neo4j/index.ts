@@ -69,6 +69,7 @@ export class Neo4jGraphProvider extends Neo4jCore implements IGraphProvider {
   findStatementsWithSameSubjectObjectBatch!: IGraphProvider["findStatementsWithSameSubjectObjectBatch"];
   updateStatementRecallCount!: IGraphProvider["updateStatementRecallCount"];
   getEpisodeIdsForStatements!: IGraphProvider["getEpisodeIdsForStatements"];
+  getEndUserIdsForStatements!: IGraphProvider["getEndUserIdsForStatements"];
 
   saveTriple!: IGraphProvider["saveTriple"];
   getTriplesForEpisode!: IGraphProvider["getTriplesForEpisode"];

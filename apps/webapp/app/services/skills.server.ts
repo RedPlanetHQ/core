@@ -188,7 +188,11 @@ export const updateSkill = async (
     where: { id: skillId },
     data: {
       ...(updateData.title && source === "system" && { title: updateData.title }),
-      ...(updateData.content !== undefined && { content: updateData.content }),
+      ...(updateData.content !== undefined && {
+        content: updateData.content,
+        // An edit does not say who the new text is about
+        ...(updateData.content !== existingSkill.content && { endUserId: null }),
+      }),
       ...(metadataUpdate && {
         metadata: {
           ...existingMeta,
