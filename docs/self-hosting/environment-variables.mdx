@@ -93,6 +93,7 @@ Environment variables for the CORE webapp container.
 | **Other**                               |          |                                                |                                                                                                 |
 | `EXA_API_KEY`                           | No       | none                                              | Exa API key for web search capabilities                                                         |
 | `KEENABLE_API_KEY`                      | No       | none                                              | Keenable API key for web search and page fetching, used only when `EXA_API_KEY` is not set. Keenable logs requests under its default data policy |
+| `SEARCHAPI_API_KEY`                     | No       | none                                              | SearchApi API key for web search with Google results, used only when `EXA_API_KEY` and `KEENABLE_API_KEY` are not set. It does not read pages, so the agent answers from search snippets |
 
 
 ## Security Considerations
