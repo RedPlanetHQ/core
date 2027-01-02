@@ -10,6 +10,12 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 
 const state = vi.hoisted(() => ({
   billingEnabled: true,
+  env: {
+    MODEL: "env-default-model",
+    CHAT_PROVIDER: "openai",
+    OPENAI_BASE_URL: undefined as string | undefined,
+  },
+  workspaceBaseUrl: vi.fn(),
 }));
 
 const prismaMocks = vi.hoisted(() => ({
@@ -21,7 +27,7 @@ const prismaMocks = vi.hoisted(() => ({
 vi.mock("~/db.server", () => ({ prisma: prismaMocks }));
 
 vi.mock("~/env.server", () => ({
-  env: { MODEL: "env-default-model", CHAT_PROVIDER: "openai" },
+  env: state.env,
 }));
 
 vi.mock("~/services/logger.service", () => ({
@@ -36,10 +42,11 @@ vi.mock("~/config/billing.server", () => ({
 // Pulls in @core/types (unresolvable under vitest) and is irrelevant here.
 vi.mock("~/services/byok.server", () => ({
   resolveWorkspaceApiKey: vi.fn(),
-  resolveWorkspaceProviderBaseUrl: vi.fn(),
+  resolveWorkspaceProviderBaseUrl: state.workspaceBaseUrl,
 }));
 
 import {
+  getDefaultChatModelId,
   getModelForUseCase,
   resolveDefaultChatModelId,
 } from "~/services/llm-provider.server";
@@ -65,6 +72,10 @@ function mockWorkspace(opts: {
 
 beforeEach(() => {
   state.billingEnabled = true;
+  state.env.MODEL = "env-default-model";
+  state.env.CHAT_PROVIDER = "openai";
+  state.env.OPENAI_BASE_URL = undefined;
+  state.workspaceBaseUrl.mockReset();
   vi.clearAllMocks();
   wireProviderWithTieredModels();
 });
@@ -196,5 +207,36 @@ describe("resolveDefaultChatModelId", () => {
     const model = await resolveDefaultChatModelId(undefined);
     expect(model).toBe("env-default-model");
     expect(prismaMocks.workspace.findUnique).not.toHaveBeenCalled();
+  });
+});
+
+describe("routing retiring native OpenAI models", () => {
+  it("resolves persisted workspace aliases and saved environment defaults", async () => {
+    state.env.MODEL = "gpt-5-2025-08-07";
+    mockWorkspace({
+      planType: "PRO",
+      modelConfig: { low: "openai/gpt-5-mini-2025-08-07" },
+    });
+    expect(getDefaultChatModelId()).toBe("gpt-6.1-sol");
+    await expect(getModelForUseCase("memory", "ws-1", "low")).resolves.toBe(
+      "openai/gpt-6.1-terra",
+    );
+  });
+
+  it("keeps provider-specific model names on a workspace proxy", async () => {
+    state.workspaceBaseUrl.mockResolvedValue("https://proxy.example");
+    mockWorkspace({
+      planType: "PRO",
+      modelConfig: { low: "openai/gpt-5-mini" },
+    });
+    await expect(getModelForUseCase("memory", "ws-1", "low")).resolves.toBe(
+      "openai/gpt-5-mini",
+    );
+  });
+
+  it("keeps an explicit server proxy model name", () => {
+    state.env.MODEL = "gpt-5-mini";
+    state.env.OPENAI_BASE_URL = "https://proxy.example";
+    expect(getDefaultChatModelId()).toBe("gpt-5-mini");
   });
 });

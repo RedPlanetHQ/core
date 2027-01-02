@@ -11,14 +11,14 @@
         "capabilities": ["chat", "structured", "reasoning"]
       },
       {
-        "modelId": "gpt-5-2025-08-07",
-        "label": "GPT-5",
+        "modelId": "gpt-6.1-sol",
+        "label": "GPT-6.1 Sol",
         "complexity": "medium",
         "capabilities": ["chat", "structured", "reasoning"]
       },
       {
-        "modelId": "gpt-5-mini-2025-08-07",
-        "label": "GPT-5 Mini",
+        "modelId": "gpt-6.1-terra",
+        "label": "GPT-6.1 Terra",
         "complexity": "low",
         "capabilities": ["chat", "structured", "reasoning"]
       },
