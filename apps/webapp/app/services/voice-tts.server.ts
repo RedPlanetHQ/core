@@ -165,7 +165,7 @@ export class TTSError extends Error {
   }
 }
 
-const ELEVENLABS_DEFAULT_VOICE_ID = "JBFqnCBsd6RMkjVDRZzb"; // "George"
+const ELEVENLABS_DEFAULT_VOICE_ID = "6WwXjDDEMyNmFG95zycZ"; // "Eldrin"
 const ELEVENLABS_MODEL_ID = "eleven_flash_v2_5";
 
 const elevenLabsProvider: TTSProvider = {
